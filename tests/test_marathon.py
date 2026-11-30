@@ -386,7 +386,7 @@ def test_the_system_prompt_says_nothing_while_the_switch_is_off(harness):
     text = note()
     assert "Long-horizon harness" in text
     assert "harness" in text
-    assert "first milestone" in text, "the slicing signal has to be spelled out"
+    assert "one-way" in text
 
     ctx.commands["marathon"]("disable")
     assert not note()
@@ -403,21 +403,20 @@ def test_enabling_mid_session_rebuilds_the_prompt(harness):
     assert app.prompt_rebuilds == 2
 
 
-def test_the_tool_description_carries_objective_triggers(harness):
-    """Live failure: on a 5,837-file port the model declined the harness.
+def test_the_prompt_text_states_the_contract_and_not_a_task_list(harness):
+    """Generic wording only.
 
-    The old text said "ONLY for a task that is clearly bigger than one context",
-    which a weak model read as "the user is leaving for hours". The threshold has
-    to be concrete and the slicing behaviour has to be named as the trigger.
+    Task categories and counter-arguments to a model's excuses get stale the moment
+    a different model or job shows up, and they cost prompt tokens in every
+    session. The contract plus one applicability condition is the whole message.
     """
     _ctx, _app, _work = harness
 
-    text = M.TOOL_DESCRIPTION
-
-    assert "ONLY for a task that is clearly bigger" not in text
-    for phrase in ("will not finish in one context", "port, rewrite, migrate or build",
-                   "first milestone", "more than roughly fifteen tool calls"):
-        assert phrase in text, phrase
+    for text in (M.TOOL_DESCRIPTION, M.SYSTEM_PROMPT_NOTE):
+        assert "will not finish within a single context" in text
+        assert "ONLY for a task" not in text
+        for leaked in ("port, rewrite", "first milestone", "babysitting"):
+            assert leaked not in text, leaked
 
 
 def test_switch_is_off_by_default(harness):
