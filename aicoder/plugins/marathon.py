@@ -39,6 +39,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -399,6 +400,54 @@ class MarathonService:
         summary = cls.report()
         cls.reset()
         return summary
+
+    @classmethod
+    def clear_state(cls) -> str:
+        """Delete the run's data from disk. The switch is not run data.
+
+        `disarm` closes a run but leaves the plan, the frozen copy, the ledger and
+        the per-unit notes behind, and `arm` appends to the same ledger instead of
+        starting a new one. Starting a genuinely separate job therefore needs a
+        wipe, otherwise old verdicts and old events sit in the next run's history.
+        """
+        stopped = ""
+        if cls.active:
+            cls.disarm("cleared by user")
+            stopped = " Active run stopped first."
+
+        removed: List[str] = []
+        for path in (LEDGER_FILE, FROZEN_FILE, PLAN_FILE):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                LogUtils.warning(f"[marathon] could not remove {path}: {exc}")
+                continue
+            removed.append(os.path.basename(path))
+
+        if os.path.isdir(UNITS_DIR):
+            for name in sorted(os.listdir(UNITS_DIR)):
+                path = os.path.join(UNITS_DIR, name)
+                if not path.startswith(UNITS_DIR + os.sep):
+                    continue  # never step outside the units directory
+                try:
+                    if os.path.isdir(path):
+                        shutil.rmtree(path)
+                    else:
+                        os.remove(path)
+                except OSError as exc:
+                    LogUtils.warning(f"[marathon] could not remove {path}: {exc}")
+                    continue
+                removed.append(f"units/{name}")
+
+        cls.reset()
+        detail = ", ".join(removed) if removed else "nothing was on disk"
+        return (
+            f"Marathon data cleared ({detail}).{stopped}\n"
+            "The switch and the /marathon command are untouched: the tool still "
+            "exists and the AI needs a fresh plan.json before it can arm again."
+        )
 
     @classmethod
     def restore(cls) -> None:
@@ -1212,6 +1261,9 @@ def create_plugin(ctx):
                 "state on disk is untouched." + stopped + env_note()
             )
 
+        if verb == "clear":
+            return MarathonService.clear_state()
+
         if verb == "status":
             switch = "ENABLED" if MarathonSwitch.enabled else "DISABLED"
             return f"Switch: {switch} ({MarathonSwitch.source})\n\n" + MarathonService.status()
@@ -1240,6 +1292,7 @@ def create_plugin(ctx):
             "  /marathon report     - full ledger summary\n"
             "  /marathon validate   - check the plan without arming\n"
             "  /marathon stop [why] - disarm the run and print the report\n"
+            "  /marathon clear      - delete plan, ledger and unit notes (keeps the switch)\n"
             "\nDisabled by default. AICODER_MARATHON=on/off overrides the stored switch."
         )
 

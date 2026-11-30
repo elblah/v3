@@ -541,3 +541,67 @@ def test_enable_resumes_a_run_left_in_the_ledger(harness):
 
     assert M.MarathonService.active is True
     assert len(M.MarathonService.units()) == 3
+
+
+# ------------------------------------------------------- clearing a run's data
+
+
+def test_stop_leaves_the_run_data_on_disk(harness):
+    """disarm ends the run, it does not tidy up: that is what clear is for."""
+    ctx, _, _ = harness
+    ctx.commands["marathon"]("enable")
+    with open(M.PLAN_FILE, "w", encoding="utf-8") as handle:
+        json.dump(THREE_UNITS, handle)
+    M.MarathonService.arm(None, 60)
+    Path(M.UNITS_DIR).mkdir(parents=True, exist_ok=True)
+    Path(M.UNITS_DIR, "one.md").write_text("note", encoding="utf-8")
+
+    ctx.commands["marathon"]("stop")
+
+    assert M.MarathonService.active is False
+    for path in (M.PLAN_FILE, M.FROZEN_FILE, M.LEDGER_FILE):
+        assert Path(path).is_file(), path
+    assert Path(M.UNITS_DIR, "one.md").is_file()
+
+
+def test_clear_wipes_the_run_data_but_keeps_the_switch(harness):
+    ctx, _, _ = harness
+    ctx.commands["marathon"]("enable")
+    with open(M.PLAN_FILE, "w", encoding="utf-8") as handle:
+        json.dump(THREE_UNITS, handle)
+    M.MarathonService.arm(None, 60)
+    M.MarathonService.position()
+    assert Path(M.UNITS_DIR).is_dir()
+    assert Path(M.LEDGER_FILE).is_file()
+
+    text = ctx.commands["marathon"]("clear")
+
+    for path in (M.PLAN_FILE, M.FROZEN_FILE, M.LEDGER_FILE):
+        assert not Path(path).exists(), path
+    assert list(Path(M.UNITS_DIR).iterdir()) == []
+    assert M.MarathonSwitch.enabled is True, "clearing a run must not remove the tool"
+    assert Path(M.ENABLED_FILE).is_file()
+    assert M.MarathonService.active is False
+    assert "plan.json" in text and "ledger.jsonl" in text
+
+
+def test_clear_stops_an_active_run_before_wiping(harness):
+    ctx, _, _ = harness
+    ctx.commands["marathon"]("enable")
+    with open(M.PLAN_FILE, "w", encoding="utf-8") as handle:
+        json.dump(THREE_UNITS, handle)
+    M.MarathonService.arm(None, 60)
+    M.MarathonService.position()
+
+    ctx.commands["marathon"]("clear")
+
+    assert M.MarathonService.active is False
+    assert M.MarathonService.current is None
+    assert M.Ledger.replay() == []
+
+
+def test_clear_on_an_empty_project_is_harmless(harness):
+    ctx, _, _ = harness
+    text = ctx.commands["marathon"]("clear")
+    assert "nothing was on disk" in text
+    assert M.MarathonService.active is False
