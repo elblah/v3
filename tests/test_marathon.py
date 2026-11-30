@@ -403,6 +403,41 @@ def test_enabling_mid_session_rebuilds_the_prompt(harness):
     assert app.prompt_rebuilds == 2
 
 
+class _HookBridge:
+    """Minimal PluginSystem stand-in: only the prompt-append hook matters here."""
+
+    def __init__(self, hooks):
+        self._hooks = hooks
+
+    def call_hooks(self, name, *args, **kwargs):
+        fn = self._hooks.get(name)
+        if fn is None:
+            return []
+        result = fn()
+        return [result] if result else []
+
+
+def test_the_rendered_prompt_grows_when_the_switch_flips(harness):
+    """A hook that returns a string is worthless if the built prompt ignores it.
+
+    Also guards against the note being appended twice: the tool description is
+    already in the prompt, the note costs its own tokens every session.
+    """
+    from aicoder.core.prompt_builder import PromptBuilder
+
+    ctx, _app, _work = harness
+    bridge = _HookBridge(ctx.hooks)
+
+    before = PromptBuilder.build_complete_system_prompt(bridge, {})
+    assert M.SYSTEM_PROMPT_NOTE not in before
+
+    ctx.commands["marathon"]("enable")
+    after = PromptBuilder.build_complete_system_prompt(bridge, {})
+
+    assert len(after) == len(before) + len(M.SYSTEM_PROMPT_NOTE) + 1
+    assert after.count(M.SYSTEM_PROMPT_NOTE) == 1
+
+
 def test_the_prompt_text_states_the_contract_and_not_a_task_list(harness):
     """Generic wording only.
 
