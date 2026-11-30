@@ -1221,6 +1221,30 @@ def create_plugin(ctx):
 
     ctx.register_hook("after_ai_processing", hooks.after_ai_processing)
 
+    def on_context_bar() -> Optional[str]:
+        """Bar segment while a run is live: passed/total, current unit, blocks.
+
+        Silent when the switch is off or nothing is armed, so an idle project
+        pays nothing. All of the state read here is in memory.
+        """
+        if not MarathonSwitch.enabled or not MarathonService.active:
+            return None
+        units = MarathonService.units()
+        if not units:
+            return None
+        verdicts = MarathonService.verdicts
+        passed = sum(1 for unit in units if verdicts.get(unit.get("id")) == "pass")
+        blocked = sum(1 for unit in units if verdicts.get(unit.get("id")) == "blocked")
+        colors = Config.colors
+        parts = [f"{colors['bold']}{colors['cyan']}mar {passed}/{len(units)}{colors['reset']}"]
+        if MarathonService.current:
+            parts.append(f"{colors['dim']}{MarathonService.current}{colors['reset']}")
+        if blocked:
+            parts.append(f"{colors['bold']}{colors['red']}blocked:{blocked}{colors['reset']}")
+        return " ".join(parts)
+
+    ctx.register_hook("on_context_bar", on_context_bar)
+
     if Config.debug():
         LogUtils.print(f"[+] Marathon plugin loaded (state: {MARATHON_DIR})")
 

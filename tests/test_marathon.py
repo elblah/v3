@@ -349,6 +349,29 @@ def test_the_tool_survives_a_plugin_deepcopy(harness):
     assert copied["harness"]["execute"]({"action": "status"})["tool"] == "harness"
 
 
+def test_the_context_bar_shows_progress_while_a_run_is_live(harness):
+    ctx, _app, _work = harness
+    bar = ctx.hooks["on_context_bar"]
+
+    assert bar() is None, "disabled plugin must not touch the bar"
+
+    ctx.commands["marathon"]("enable")
+    assert bar() is None, "enabled but nothing armed: still silent"
+
+    _arm(M.MarathonService)
+    M.MarathonService.start_unit(M.MarathonService.unit("one"))
+    text = bar()
+    assert "mar 0/3" in text
+    assert "one" in text
+    assert "blocked" not in text
+
+    M.MarathonService.verdicts["one"] = "pass"
+    M.MarathonService.verdicts["two"] = "blocked"
+    text = bar()
+    assert "mar 1/3" in text
+    assert "blocked:1" in text
+
+
 def test_switch_is_off_by_default(harness):
     ctx, app, _ = harness
 
