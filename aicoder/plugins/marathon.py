@@ -1065,6 +1065,10 @@ TOOL_DESCRIPTION = (
 def create_plugin(ctx):
     hooks = MarathonHooks(ctx.app)
 
+    def execute_tool(args: Dict[str, Any]) -> Dict[str, Any]:
+        """Tool entry point as a plain function, not hooks.tool."""
+        return hooks.tool(args)
+
     # Built here, installed only when the switch is on: the tool definition is
     # not registered through the plugin system, so a disabled plugin costs the
     # model nothing at all (same approach as the python runtime plugin).
@@ -1095,7 +1099,12 @@ def create_plugin(ctx):
             "required": ["action"],
         },
         "auto_approved": True,
-        "execute": hooks.tool,
+        # A plain function, not the bound method: plugins that rewrite tool
+        # definitions (confidence_monitor) deepcopy the whole tools dict, and
+        # deepcopying a bound method copies its instance, which drags the app
+        # and its live sockets along and raises "cannot pickle 'socket' object".
+        # Functions are atomic for deepcopy, so the app is never touched.
+        "execute": execute_tool,
     }
 
     def _tool_manager():

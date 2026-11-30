@@ -325,6 +325,30 @@ def harness(tmp_path, monkeypatch):
          M.UNITS_DIR, M.ENABLED_FILE, M.PROJECT_ROOT) = saved
 
 
+def test_the_tool_survives_a_plugin_deepcopy(harness):
+    """confidence_monitor deepcopies every tool definition on each request.
+
+    A bound method as "execute" made that copy drag the whole app along, so the
+    copy raised "cannot pickle 'socket' object" the moment the switch was
+    turned on at runtime.
+    """
+    import copy
+    import socket
+
+    ctx, app, _ = harness
+    ctx.commands["marathon"]("enable")
+    # The real app holds live sockets; reachable from the tool definition only
+    # if "execute" is a bound method.
+    app.socket_like = socket.socket()
+    try:
+        copied = copy.deepcopy(app.tool_manager.tools)
+    finally:
+        app.socket_like.close()
+
+    assert "harness" in copied
+    assert copied["harness"]["execute"]({"action": "status"})["tool"] == "harness"
+
+
 def test_switch_is_off_by_default(harness):
     ctx, app, _ = harness
 
