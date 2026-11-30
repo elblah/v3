@@ -1047,18 +1047,39 @@ class MarathonHooks:
 
 
 TOOL_DESCRIPTION = (
-    "Long-horizon harness. Use action=on ONLY for a task that is clearly bigger than one context "
-    "(many files, many steps, or the user says they are leaving and want you to keep working alone "
-    "for hours). Arming is one-way: the driver takes over the loop, wipes the conversation at unit "
+    "Long-horizon harness. Arms a driver that keeps working on a written plan across many "
+    "context resets, without the user present. Arm it when the work will not finish in one "
+    "context. Any of these is enough: the user asks to port, rewrite, migrate or build something "
+    "substantial; the job spans more than one file group, package, or milestone; or you expect "
+    "more than roughly fifteen tool calls. "
+    "If you find yourself splitting a large job into 'a first milestone' so that one slice fits "
+    "in a single pass, that is the signal to arm: the harness runs those milestones back to back, "
+    "grading each one by re-running its shell checks. Deciding only the first slice and dropping "
+    "the rest is the failure mode this tool exists to prevent. "
+    "Arming is one-way: the driver takes over the loop, wipes the conversation at unit "
     "boundaries, re-runs the unit's check commands itself and decides whether a unit passed, so a "
     "claim of done is only a request. Requires a plan at "
     f"{PLAN_FILE} shaped as "
     '{"goal": str, "standards": str, "max_attempts": int, "max_turns": int, "check_timeout": int, '
     '"no_progress_limit": int, "units": [{"id": str, "title": str, "scope": [str], '
     '"checks": [str], "acceptance": [str], "depends_on": [str]}]}. '
-    "Checks are shell commands run from the project root; they must be able to fail "
-    "(no true, exit 0, || true, --no-verify, and no checking the note itself). "
+    "Each unit must name files in scope, writable acceptance criteria, and shell checks that can "
+    "fail (no true, exit 0, || true, --no-verify, and no checking the note itself). "
     "action=status reports position and blocked units. action=off disarms and prints the report."
+)
+
+SYSTEM_PROMPT_NOTE = (
+    "\n\n## Long-horizon harness\n"
+    "The `harness` tool is enabled in this session. It takes a multi-unit plan, then runs the "
+    "milestones one after another across context resets and grades each one by re-running its own "
+    "shell checks, so long jobs finish without the user babysitting them.\n"
+    "Arm it (action=on) before starting work that will not finish in this context. A request to "
+    "port, rewrite, migrate or build a substantial piece of software always qualifies, even if you "
+    "intend to start with a single milestone. Slicing a big job into 'a first milestone' is not a "
+    "reason to skip the harness: it is the trigger, because the harness is what runs the remaining "
+    "milestones.\n"
+    "Plan file: `" + PLAN_FILE + "`. Do not ask the user to approve each milestone; write the plan, "
+    "arm, and let the driver report. Arm only once per job.\n"
 )
 
 
@@ -1155,6 +1176,21 @@ def create_plugin(ctx):
     elif Config.debug():
         LogUtils.print("[+] Marathon plugin loaded, switch disabled (/marathon enable to turn on)")
 
+    def refresh_prompt() -> None:
+        """Re-fire system prompt hooks after the switch flips.
+
+        The prompt is built once at startup, so enabling the harness mid-session
+        would otherwise leave the model unaware of it until a restart. Silent when
+        the app has no rebuild path (tests, socket-only startup).
+        """
+        rebuild = getattr(ctx.app, "rebuild_system_prompt", None)
+        if not callable(rebuild):
+            return
+        try:
+            rebuild()
+        except Exception as exc:  # noqa: BLE001 - a prompt refresh must never break the command
+            LogUtils.warning(f"[marathon] prompt refresh failed: {exc}")
+
     def cmd_marathon(args: str) -> str:
         parts = args.strip().split()
         verb = parts[0].lower() if parts else "status"
@@ -1168,6 +1204,7 @@ def create_plugin(ctx):
                 )
             if not MarathonService.active:
                 resume_from_ledger()
+            refresh_prompt()
             return (
                 "Marathon harness ENABLED. The harness tool now exists and the AI arms it with "
                 "action=on when a task is bigger than one context." + env_note()
@@ -1181,6 +1218,7 @@ def create_plugin(ctx):
             unregister_tool()
             if MarathonSwitch.enabled:
                 MarathonSwitch.save(False)
+            refresh_prompt()
             return (
                 "Marathon harness DISABLED. The harness tool is gone until /marathon enable; "
                 "state on disk is untouched." + stopped + env_note()
@@ -1244,6 +1282,22 @@ def create_plugin(ctx):
         return " ".join(parts)
 
     ctx.register_hook("on_context_bar", on_context_bar)
+
+    def on_system_prompt_append() -> Optional[str]:
+        """Tell the model that the harness exists, and when to arm it.
+
+        A tool description alone is a schema the model skims: a weak model reading a
+        hedged "only for a task bigger than one context" line talked itself out of
+        arming on a five-thousand-file port. The rule that matters (splitting a job
+        into "a first milestone" is the trigger, not a reason to skip) has to be in
+        the system prompt. Empty when the switch is off, so a disabled plugin adds
+        nothing to the prompt.
+        """
+        if not MarathonSwitch.enabled:
+            return ""
+        return SYSTEM_PROMPT_NOTE
+
+    ctx.register_hook("on_system_prompt_append", on_system_prompt_append)
 
     if Config.debug():
         LogUtils.print(f"[+] Marathon plugin loaded (state: {MARATHON_DIR})")

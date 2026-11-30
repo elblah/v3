@@ -37,9 +37,13 @@ class FakeApp:
         self.message_history = FakeHistory()
         self.tool_manager = FakeToolManager()
         self.tool_token_runs = 0
+        self.prompt_rebuilds = 0
 
     def _calculate_tool_tokens(self):
         self.tool_token_runs += 1
+
+    def rebuild_system_prompt(self):
+        self.prompt_rebuilds += 1
 
 
 class FakeCtx:
@@ -370,6 +374,50 @@ def test_the_context_bar_shows_progress_while_a_run_is_live(harness):
     text = bar()
     assert "mar 1/3" in text
     assert "blocked:1" in text
+
+
+def test_the_system_prompt_says_nothing_while_the_switch_is_off(harness):
+    ctx, _app, _work = harness
+    note = ctx.hooks["on_system_prompt_append"]
+
+    assert not note(), "a disabled plugin must not spend prompt tokens"
+
+    ctx.commands["marathon"]("enable")
+    text = note()
+    assert "Long-horizon harness" in text
+    assert "harness" in text
+    assert "first milestone" in text, "the slicing signal has to be spelled out"
+
+    ctx.commands["marathon"]("disable")
+    assert not note()
+
+
+def test_enabling_mid_session_rebuilds_the_prompt(harness):
+    """The prompt is built once at startup, so the switch flip has to re-fire it."""
+    ctx, app, _work = harness
+
+    ctx.commands["marathon"]("enable")
+    assert app.prompt_rebuilds == 1
+
+    ctx.commands["marathon"]("disable")
+    assert app.prompt_rebuilds == 2
+
+
+def test_the_tool_description_carries_objective_triggers(harness):
+    """Live failure: on a 5,837-file port the model declined the harness.
+
+    The old text said "ONLY for a task that is clearly bigger than one context",
+    which a weak model read as "the user is leaving for hours". The threshold has
+    to be concrete and the slicing behaviour has to be named as the trigger.
+    """
+    _ctx, _app, _work = harness
+
+    text = M.TOOL_DESCRIPTION
+
+    assert "ONLY for a task that is clearly bigger" not in text
+    for phrase in ("will not finish in one context", "port, rewrite, migrate or build",
+                   "first milestone", "more than roughly fifteen tool calls"):
+        assert phrase in text, phrase
 
 
 def test_switch_is_off_by_default(harness):
