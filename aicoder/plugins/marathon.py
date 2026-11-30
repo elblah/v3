@@ -20,10 +20,16 @@ Flow:
      run, because that is the plan being wrong, not one unit being hard.
 
 State on disk (never in the AI's memory, which is prunable):
+  .aicoder/marathon/enabled           project switch, off unless written
   .aicoder/marathon/plan.json          draft written by the AI
   .aicoder/marathon/plan.frozen.json   immutable copy taken when the run starts
   .aicoder/marathon/ledger.jsonl       append-only, written only by the plugin
   .aicoder/marathon/units/<id>/note.md half plugin facts, half AI hypothesis
+
+The plugin is off by default: while off it registers no tool, so it costs the
+prompt nothing and cannot be called. The user turns it on with /marathon
+enable (or AICODER_MARATHON=on); turning it on is a user decision, arming a run
+is the AI's.
 
 The plugin never trusts prose. Every "done" costs a command run and an exit
 code, and every statement in the report comes from the ledger.
@@ -51,6 +57,7 @@ PLAN_FILE = os.path.join(MARATHON_DIR, "plan.json")
 FROZEN_FILE = os.path.join(MARATHON_DIR, "plan.frozen.json")
 LEDGER_FILE = os.path.join(MARATHON_DIR, "ledger.jsonl")
 UNITS_DIR = os.path.join(MARATHON_DIR, "units")
+ENABLED_FILE = os.path.join(MARATHON_DIR, "enabled")
 
 MARKER_DONE = "[MARATHON:FINISHED_TASK]"
 MARKER_BLOCKED = "[MARATHON:BLOCKED]"
@@ -239,6 +246,57 @@ class Ledger:
                     # A torn line is a crash artefact, not a fact.
                     continue
         return events
+
+
+TRUE_WORDS = {"1", "on", "true", "yes", "enable", "enabled"}
+FALSE_WORDS = {"0", "off", "false", "no", "disable", "disabled"}
+
+
+class MarathonSwitch:
+    """Whether the harness tool exists at all.
+
+    Off by default. A long-horizon harness nobody asked for still costs a tool
+    definition in every prompt and invites the model to arm itself on tasks
+    that one context handles fine. The switch is per project and survives
+    restarts; AICODER_MARATHON (on/off) overrides it for the process.
+    """
+
+    enabled: bool = False
+    source: str = "default (off)"
+
+    @classmethod
+    def _parse(cls, raw: str) -> Optional[bool]:
+        raw = (raw or "").strip().lower()
+        if raw in TRUE_WORDS:
+            return True
+        if raw in FALSE_WORDS:
+            return False
+        return None
+
+    @classmethod
+    def load(cls) -> bool:
+        env = cls._parse(os.environ.get("AICODER_MARATHON", ""))
+        if env is not None:
+            cls.enabled, cls.source = env, "AICODER_MARATHON"
+            return env
+        try:
+            with open(ENABLED_FILE, "r", encoding="utf-8") as handle:
+                stored = cls._parse(handle.read())
+        except OSError:
+            stored = None
+        if stored is not None:
+            cls.enabled, cls.source = stored, ENABLED_FILE
+            return stored
+        cls.enabled, cls.source = False, "default (off)"
+        return False
+
+    @classmethod
+    def save(cls, value: bool) -> None:
+        os.makedirs(MARATHON_DIR, exist_ok=True)
+        with open(ENABLED_FILE, "w", encoding="utf-8") as handle:
+            handle.write("on\n" if value else "off\n")
+        cls.enabled = value
+        cls.source = ENABLED_FILE
 
 
 class MarathonService:
@@ -873,6 +931,16 @@ class MarathonHooks:
     # -- AI-facing tool ---------------------------------------------------
 
     def tool(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if not MarathonSwitch.enabled:
+            return {
+                "tool": "harness",
+                "friendly": "Harness is disabled.",
+                "detailed": (
+                    "The marathon harness is switched off for this project, so this tool "
+                    "should not exist. Ask the user to run /marathon enable."
+                ),
+            }
+
         action = (args or {}).get("action")
 
         if action == "on":
@@ -910,7 +978,7 @@ class MarathonHooks:
     # -- the loop ---------------------------------------------------------
 
     def after_ai_processing(self, has_tool_calls: bool) -> Optional[str]:
-        if not MarathonService.active:
+        if not MarathonSwitch.enabled or not MarathonService.active:
             return None
 
         if has_tool_calls:
@@ -997,22 +1065,13 @@ TOOL_DESCRIPTION = (
 def create_plugin(ctx):
     hooks = MarathonHooks(ctx.app)
 
-    # A run that outlived the process picks up from the ledger on next turn.
-    try:
-        MarathonService.restore()
-        if MarathonService.active:
-            LogUtils.info(
-                f"[marathon] run found in {LEDGER_FILE}: "
-                f"{len(MarathonService.units())} units; it resumes on the next AI turn."
-            )
-    except Exception as exc:  # noqa: BLE001 - a broken ledger must not block startup
-        LogUtils.warn(f"[marathon] could not restore previous run: {exc}")
-
-    ctx.register_tool(
-        name="harness",
-        fn=hooks.tool,
-        description=TOOL_DESCRIPTION,
-        parameters={
+    # Built here, installed only when the switch is on: the tool definition is
+    # not registered through the plugin system, so a disabled plugin costs the
+    # model nothing at all (same approach as the python runtime plugin).
+    tool_def = {
+        "type": "plugin",
+        "description": TOOL_DESCRIPTION,
+        "parameters": {
             "type": "object",
             "properties": {
                 "action": {
@@ -1035,18 +1094,99 @@ def create_plugin(ctx):
             },
             "required": ["action"],
         },
-        auto_approved=True,
-    )
+        "auto_approved": True,
+        "execute": hooks.tool,
+    }
+
+    def _tool_manager():
+        return getattr(getattr(ctx, "app", None), "tool_manager", None)
+
+    def register_tool() -> bool:
+        manager = _tool_manager()
+        if manager is None:
+            return False
+        manager.tools["harness"] = tool_def
+        # Token accounting runs once at startup; keep the display honest after
+        # a runtime switch. Purely cosmetic, so a failure must not propagate.
+        recalc = getattr(getattr(ctx, "app", None), "_calculate_tool_tokens", None)
+        if callable(recalc):
+            try:
+                recalc()
+            except Exception:  # noqa: BLE001
+                pass
+        return True
+
+    def unregister_tool() -> None:
+        manager = _tool_manager()
+        if manager is not None:
+            manager.tools.pop("harness", None)
+
+    def resume_from_ledger() -> None:
+        try:
+            MarathonService.restore()
+            if MarathonService.active:
+                LogUtils.info(
+                    f"[marathon] run found in {LEDGER_FILE}: "
+                    f"{len(MarathonService.units())} units; it resumes on the next AI turn."
+                )
+        except Exception as exc:  # noqa: BLE001 - a broken ledger must not block startup
+            LogUtils.warn(f"[marathon] could not restore previous run: {exc}")
+
+    def env_note() -> str:
+        env = MarathonSwitch._parse(os.environ.get("AICODER_MARATHON", ""))
+        if env is None:
+            return ""
+        state = "on" if env else "off"
+        return f"\nNote: AICODER_MARATHON={state} is set in the environment and wins at the next start."
+
+    MarathonSwitch.load()
+    if MarathonSwitch.enabled:
+        register_tool()
+        resume_from_ledger()
+    elif Config.debug():
+        LogUtils.print("[+] Marathon plugin loaded, switch disabled (/marathon enable to turn on)")
 
     def cmd_marathon(args: str) -> str:
         parts = args.strip().split()
-        verb = parts[0] if parts else "status"
+        verb = parts[0].lower() if parts else "status"
+
+        if verb == "enable":
+            MarathonSwitch.save(True)
+            if not register_tool():
+                return (
+                    "Switch saved as ON, but the tool manager is unreachable in this process. "
+                    "It takes effect at the next start."
+                )
+            if not MarathonService.active:
+                resume_from_ledger()
+            return (
+                "Marathon harness ENABLED. The harness tool now exists and the AI arms it with "
+                "action=on when a task is bigger than one context." + env_note()
+            )
+
+        if verb == "disable":
+            stopped = ""
+            if MarathonService.active:
+                MarathonService.finish("plugin disabled by user")
+                stopped = " The active run was stopped and the ledger closed."
+            unregister_tool()
+            if MarathonSwitch.enabled:
+                MarathonSwitch.save(False)
+            return (
+                "Marathon harness DISABLED. The harness tool is gone until /marathon enable; "
+                "state on disk is untouched." + stopped + env_note()
+            )
+
         if verb == "status":
-            return MarathonService.status()
+            switch = "ENABLED" if MarathonSwitch.enabled else "DISABLED"
+            return f"Switch: {switch} ({MarathonSwitch.source})\n\n" + MarathonService.status()
+
         if verb == "report":
             return MarathonService.report()
-        if verb == "off":
+
+        if verb == "stop":
             return MarathonService.disarm(" ".join(parts[1:]) or "disarmed by user")
+
         if verb == "validate":
             try:
                 plan = load_plan(PLAN_FILE)
@@ -1056,12 +1196,16 @@ def create_plugin(ctx):
             if not errors:
                 return f"Plan OK: {len(plan.get('units', []))} units."
             return "Plan rejected:\n" + "\n".join(f"  - {e}" for e in errors)
+
         return (
             "MARATHON commands:\n"
-            "  /marathon status     - where the run is\n"
+            "  /marathon enable     - create the harness tool (the AI can then arm it)\n"
+            "  /marathon disable    - remove the harness tool until enabled again\n"
+            "  /marathon status     - switch state and where the run is\n"
             "  /marathon report     - full ledger summary\n"
             "  /marathon validate   - check the plan without arming\n"
-            "  /marathon off [why]  - disarm and print the report"
+            "  /marathon stop [why] - disarm the run and print the report\n"
+            "\nDisabled by default. AICODER_MARATHON=on/off overrides the stored switch."
         )
 
     ctx.register_command("marathon", cmd_marathon, description="Long-horizon harness control")

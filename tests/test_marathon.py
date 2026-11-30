@@ -27,9 +27,39 @@ class FakeHistory:
         self.cleared += 1
 
 
+class FakeToolManager:
+    def __init__(self):
+        self.tools = {}
+
+
 class FakeApp:
     def __init__(self):
         self.message_history = FakeHistory()
+        self.tool_manager = FakeToolManager()
+        self.tool_token_runs = 0
+
+    def _calculate_tool_tokens(self):
+        self.tool_token_runs += 1
+
+
+class FakeCtx:
+    """Records what the plugin registers. A disabled plugin must register no tool."""
+
+    def __init__(self, app):
+        self.app = app
+        self.tools = {}
+        self.commands = {}
+        self.hooks = {}
+
+    def register_tool(self, name, fn, description, parameters, auto_approved=False,
+                      format_arguments=None, generate_preview=None):
+        self.tools[name] = fn
+
+    def register_command(self, name, fn, description=""):
+        self.commands[name] = fn
+
+    def register_hook(self, name, fn):
+        self.hooks[name] = fn
 
 
 THREE_UNITS = {
@@ -257,3 +287,128 @@ def test_disarm_returns_a_report(svc):
 
     assert "MARATHON report" in text
     assert service.active is False
+
+
+# ------------------------------------------------------------------ the switch
+
+
+@pytest.fixture()
+def harness(tmp_path, monkeypatch):
+    """Load the plugin the way the app does, with the switch state in tmp."""
+    monkeypatch.delenv("AICODER_MARATHON", raising=False)
+    state = tmp_path / "state"
+    work = tmp_path / "project"
+    state.mkdir()
+    work.mkdir()
+    saved = (M.MARATHON_DIR, M.PLAN_FILE, M.FROZEN_FILE, M.LEDGER_FILE,
+             M.UNITS_DIR, M.ENABLED_FILE, M.PROJECT_ROOT)
+    M.MARATHON_DIR = str(state)
+    M.PLAN_FILE = str(state / "plan.json")
+    M.FROZEN_FILE = str(state / "plan.frozen.json")
+    M.LEDGER_FILE = str(state / "ledger.jsonl")
+    M.UNITS_DIR = str(state / "units")
+    M.ENABLED_FILE = str(state / "enabled")
+    M.PROJECT_ROOT = str(work)
+    M.MarathonService.reset()
+    M.MarathonSwitch.enabled = False
+    M.MarathonSwitch.source = "default (off)"
+    app = FakeApp()
+    ctx = FakeCtx(app)
+    M.create_plugin(ctx)
+    try:
+        yield ctx, app, work
+    finally:
+        M.MarathonService.reset()
+        M.MarathonSwitch.enabled = False
+        M.MarathonSwitch.source = "default (off)"
+        (M.MARATHON_DIR, M.PLAN_FILE, M.FROZEN_FILE, M.LEDGER_FILE,
+         M.UNITS_DIR, M.ENABLED_FILE, M.PROJECT_ROOT) = saved
+
+
+def test_switch_is_off_by_default(harness):
+    ctx, app, _ = harness
+
+    assert M.MarathonSwitch.enabled is False
+    # No tool for the model, not even a disabled-but-visible one.
+    assert "harness" not in app.tool_manager.tools
+    assert "harness" not in ctx.tools
+    assert ctx.commands["marathon"]("status").startswith("Switch: DISABLED")
+    assert not Path(M.ENABLED_FILE).exists(), "a disabled plugin must not litter the project"
+
+
+def test_enable_creates_the_tool_and_disable_removes_it(harness):
+    ctx, app, _ = harness
+
+    assert "ENABLED" in ctx.commands["marathon"]("enable")
+    tool = app.tool_manager.tools["harness"]
+    assert tool["parameters"]["required"] == ["action"]
+    assert tool["auto_approved"] is True
+    assert callable(tool["execute"])
+    assert app.tool_token_runs >= 1, "token display must be refreshed after a runtime switch"
+
+    assert "DISABLED" in ctx.commands["marathon"]("disable")
+    assert "harness" not in app.tool_manager.tools
+    assert Path(M.ENABLED_FILE).read_text().strip() == "off"
+
+
+def test_the_stored_switch_survives_a_restart(harness):
+    ctx, _, _ = harness
+    ctx.commands["marathon"]("enable")
+
+    # Simulate a fresh process: state is dropped, only files remain.
+    M.MarathonSwitch.enabled = False
+    M.MarathonService.reset()
+    app = FakeApp()
+    M.create_plugin(FakeCtx(app))
+
+    assert M.MarathonSwitch.enabled is True
+    assert "harness" in app.tool_manager.tools
+
+
+def test_env_overrides_the_stored_switch(harness, monkeypatch):
+    M.MarathonSwitch.save(False)
+    monkeypatch.setenv("AICODER_MARATHON", "on")
+    assert M.MarathonSwitch.load() is True
+    assert M.MarathonSwitch.source == "AICODER_MARATHON"
+
+    M.MarathonSwitch.save(True)
+    monkeypatch.setenv("AICODER_MARATHON", "off")
+    assert M.MarathonSwitch.load() is False
+
+
+def test_disabled_hooks_are_inert(harness):
+    _, app, _ = harness
+    M.MarathonService.active = True
+    M.MarathonService.current = "one"
+    hooks = M.MarathonHooks(app)
+
+    assert hooks.after_ai_processing(False) is None
+    assert "disabled" in hooks.tool({"action": "status"})["friendly"].lower()
+
+
+def test_disable_stops_an_active_run(harness):
+    ctx, _, _ = harness
+    ctx.commands["marathon"]("enable")
+    with open(M.PLAN_FILE, "w", encoding="utf-8") as handle:
+        json.dump(THREE_UNITS, handle)
+    M.MarathonService.arm(None, 60)
+    assert M.MarathonService.active is True
+
+    ctx.commands["marathon"]("disable")
+
+    assert M.MarathonService.active is False
+    assert [e.get("t") for e in M.Ledger.replay()][-1] == "stop"
+
+
+def test_enable_resumes_a_run_left_in_the_ledger(harness):
+    ctx, _, _ = harness
+    ctx.commands["marathon"]("enable")
+    with open(M.PLAN_FILE, "w", encoding="utf-8") as handle:
+        json.dump(THREE_UNITS, handle)
+    M.MarathonService.arm(None, 60)
+    M.MarathonService.reset()  # process died mid-run; the ledger kept the truth
+
+    ctx.commands["marathon"]("enable")
+
+    assert M.MarathonService.active is True
+    assert len(M.MarathonService.units()) == 3
