@@ -26,6 +26,21 @@ from aicoder.core.config import Config
 
 OVER_TAG = "[OVER]"
 OVER_MAX_NUDGES = int(os.environ.get("OVER_MAX_NUDGES", "3"))
+
+
+def _content_str(content) -> str:
+    """Flatten a message content field (str or list of blocks) to text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict):
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    return ""
 OVER_INSTRUCTION = (
     "\n\n<system-reminder>\n"
     "RADIO PROTOCOL: End every response with [OVER] — the radio hand-back\n"
@@ -80,6 +95,13 @@ def _continue_prompt(retry_count: int) -> str:
 class OverService:
     _enabled: bool = False
     _retry_count: int = 0
+    # Assistant message of the current round, captured at add time.
+    # History is NOT a trustworthy read here: compaction (cache_compact)
+    # rewrites it — the summary reply becomes a USER message and the
+    # assistant message that produced it disappears — so a post-hoc scan
+    # finds a stale assistant message and reports a bogus cut-off.
+    _last_message = None
+    _last_text: str = ""
 
     @classmethod
     def is_enabled(cls) -> bool:
@@ -90,6 +112,7 @@ class OverService:
         cls._enabled = enabled
         if not enabled:
             cls._retry_count = 0
+            cls.forget()
 
     @classmethod
     def get_retry_count(cls) -> int:
@@ -102,6 +125,24 @@ class OverService:
     @classmethod
     def reset_retry(cls) -> None:
         cls._retry_count = 0
+
+    @classmethod
+    def remember(cls, message: dict) -> None:
+        cls._last_message = message
+        cls._last_text = _content_str(message.get("content", ""))
+
+    @classmethod
+    def forget(cls) -> None:
+        cls._last_message = None
+        cls._last_text = ""
+
+    @classmethod
+    def get_last_text(cls) -> str:
+        return cls._last_text
+
+    @classmethod
+    def get_last_message(cls):
+        return cls._last_message
 
 
 class OverCommand:
@@ -162,6 +203,18 @@ class OverCommand:
         """
         return SYSTEM_PROMPT_SECTION
 
+    def on_before_ai_processing(self):
+        """New round: drop the previous round's captured reply."""
+        OverService.forget()
+
+    def on_assistant_message_added(self, message: dict):
+        """Capture the reply as it is added, before any plugin rewrites history."""
+        if not OverService.is_enabled():
+            return None
+        if isinstance(message, dict) and message.get("role", "assistant") == "assistant":
+            OverService.remember(message)
+        return None
+
     def on_after_ai_processing(self, has_tool_calls: bool) -> Optional[str]:
         """Check if AI ended with [OVER]. If not, auto-retry. Strip [OVER] from history."""
         if not OverService.is_enabled():
@@ -175,31 +228,41 @@ class OverCommand:
         if has_tool_calls:
             return None
 
-        # Get last assistant message from history
-        if not self.app.message_history:
-            return None
-
-        messages = self.app.message_history.get_messages()
-        last_assistant = None
-
-        for msg in reversed(messages):
-            if msg.get("role") == "assistant":
-                last_assistant = msg
-                break
+        # Preferred source: the reply captured at add time. History can have
+        # been rebuilt by compaction since then (the summary reply is turned
+        # into a USER message), so a history scan would read a stale message
+        # and report a false cut-off.
+        last_assistant = OverService.get_last_message()
+        content = OverService.get_last_text()
 
         if last_assistant is None:
-            return None
-
-        content = last_assistant.get("content", "")
+            # Fallback: nothing captured this round (empty/edge response) -
+            # scan history the old way.
+            if not self.app.message_history:
+                return None
+            for msg in reversed(self.app.message_history.get_messages()):
+                if msg.get("role") == "assistant":
+                    last_assistant = msg
+                    content = _content_str(msg.get("content", ""))
+                    break
+            if last_assistant is None:
+                return None
 
         # Check if [OVER] appears anywhere in the response
         if OVER_TAG in content:
-            # Strip [OVER] from stored message
-            last_assistant["content"] = content.replace(OVER_TAG, "").rstrip()
+            # Strip [OVER] from the stored message (no-op if compaction
+            # already replaced it with copies)
+            stripped = content.replace(OVER_TAG, "").rstrip()
+            try:
+                last_assistant["content"] = stripped
+            except TypeError:  # pragma: no cover - defensive
+                pass
+            OverService.forget()
             OverService.reset_retry()
             return None
 
         # Missing [OVER] - likely cut off, retry up to OVER_MAX_NUDGES times
+        OverService.forget()
         OverService.increment_retry()
         count = OverService.get_retry_count()
 
@@ -236,6 +299,8 @@ def create_plugin(ctx):
     # Register hooks
     ctx.register_hook("on_system_prompt_append", cmd.on_system_prompt_append)
     ctx.register_hook("after_user_prompt", cmd.on_user_prompt)
+    ctx.register_hook("before_ai_processing", cmd.on_before_ai_processing)
+    ctx.register_hook("after_assistant_message_added", cmd.on_assistant_message_added)
     ctx.register_hook("after_ai_processing", cmd.on_after_ai_processing)
 
     if Config.debug():
