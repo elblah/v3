@@ -457,7 +457,13 @@ class AnthropicClient:
                                     if sr:
                                         stop_reason = sr
                                 
-                                if current_block_type == "tool_use" and current_tool_id:
+                                # Fallback only: conforming servers close each
+                                # content block with content_block_stop, which
+                                # emits the call below. Some minimal servers
+                                # omit it, so emit here if the block never closed.
+                                if (current_block_type == "tool_use" and current_tool_id
+                                        and current_tool_id not in accumulated_tool_calls):
+                                    idx = len(accumulated_tool_calls)
                                     accumulated_tool_calls[current_tool_id] = {
                                         'id': current_tool_id,
                                         'type': 'function',
@@ -466,7 +472,6 @@ class AnthropicClient:
                                             'arguments': current_tool_input
                                         }
                                     }
-                                    idx = len(accumulated_tool_calls) - 1
                                     yield {
                                         "choices": [{
                                             "delta": {
@@ -483,6 +488,40 @@ class AnthropicClient:
                                         }],
                                         "done": False
                                     }
+                                    current_block_type = None
+
+                            elif dtype == "content_block_stop":
+                                # Emit each tool call as soon as its own block
+                                # closes. Parallel tool calls arrive as several
+                                # tool_use blocks; emitting only at message_delta
+                                # kept the last block and dropped the rest.
+                                if current_block_type == "tool_use" and current_tool_id:
+                                    idx = len(accumulated_tool_calls)
+                                    accumulated_tool_calls[current_tool_id] = {
+                                        'id': current_tool_id,
+                                        'type': 'function',
+                                        'function': {
+                                            'name': current_tool_name,
+                                            'arguments': current_tool_input
+                                        }
+                                    }
+                                    yield {
+                                        "choices": [{
+                                            "delta": {
+                                                "tool_calls": [{
+                                                    "index": idx,
+                                                    "id": current_tool_id,
+                                                    "type": "function",
+                                                    "function": {
+                                                        "name": current_tool_name,
+                                                        "arguments": current_tool_input
+                                                    }
+                                                }]
+                                            }
+                                        }],
+                                        "done": False
+                                    }
+                                current_block_type = None
                                     
                             elif dtype == "message_stop":
                                 # Clear thinking indicator at end of message
