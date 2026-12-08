@@ -32,6 +32,16 @@ Command:
     vars + live session measurement (growth G, drop rate P). S/K are
     quality dials (summary size, context kept), not derived by the math.
 
+  /peak-wait on|off|status
+    Pause AI requests during peak-price windows: the before_ai_processing
+    hook blocks with a live countdown until the window ends, so no tokens
+    are spent. Local background work (bg_jobs) keeps running. Config stays
+    UTC; everything shown is local time. ^C during a wait cancels it and
+    turns peak-wait OFF.
+
+This plugin knows nothing about /retry at HH:MM (see commands/retry.py): that
+command is a plain scheduler and does its own waiting.
+
 Token semantics (per provider):
 - OpenAI:  prompt_tokens = TOTAL input; cached = prompt_tokens_details.cached_tokens;
            miss = prompt_tokens - cached (creation folded into miss price)
@@ -41,12 +51,15 @@ Token semantics (per provider):
 
 import math
 import os
-from datetime import datetime, timezone
+import sys
+import time
+from datetime import datetime, timedelta, timezone
 
 from aicoder.core.config import Config
 
 _PRICES = None  # dict or None if plugin inactive
 _PEAK = None    # dict(mult, windows) or None if peak feature off
+_wait_peak = False  # /peak-wait on: hold AI requests during peak windows
 _session_cost = 0.0     # per-request: reported cost wins, else estimate
 _request_count = 0
 _est_total = 0.0        # sum of env-var estimates (all requests)
@@ -154,11 +167,11 @@ def _minute_of_day(dt):
     return dt.hour * 60 + dt.minute
 
 
-def _in_peak():
-    """True if current UTC time falls in any peak window (day + minute)."""
+def _in_peak(dt=None):
+    """True if a UTC datetime (default: now) falls in any peak window."""
     if _PEAK is None:
         return False
-    now = datetime.now(timezone.utc)
+    now = dt if dt is not None else datetime.now(timezone.utc)
     t = _minute_of_day(now)
     for start, end, days in _PEAK["windows"]:
         if days is not None and now.weekday() not in days:
@@ -169,6 +182,173 @@ def _in_peak():
         elif t >= start or t < end:
             return True
     return False
+
+
+def _peak_end_epoch():
+    """Epoch of the first instant outside all peak windows, or None if never.
+
+    Steps a minute at a time (windows are minute-aligned), max 8 days ahead.
+    """
+    if _PEAK is None:
+        return None
+    t = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    for _ in range(8 * 24 * 60):
+        t += timedelta(minutes=1)
+        if not _in_peak(t):
+            return t.timestamp()
+    return None
+
+
+def _fmt_dur(secs):
+    """Seconds -> 'HH:MM:SS', prefixed with 'Nd ' beyond a day."""
+    secs = int(max(0, secs))
+    days, rem = divmod(secs, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, seconds = divmod(rem, 60)
+    out = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+    return f"{days}d {out}" if days else out
+
+
+def _local_hm(epoch):
+    """Local 'HH:MM TZ' for an epoch."""
+    dt = datetime.fromtimestamp(epoch).astimezone()
+    return f"{dt:%H:%M} {dt.strftime('%Z')}".strip()
+
+
+def _end_label(epoch):
+    """Local deadline label; weekday is added when it is not today."""
+    dt = datetime.fromtimestamp(epoch).astimezone()
+    if dt.date() != datetime.now().astimezone().date():
+        return f"{dt:%a %H:%M} {dt.strftime('%Z')}".strip()
+    return _local_hm(epoch)
+
+
+def _wait_until(target_epoch, label):
+    """Block until target_epoch: one line, one tick per second, on a tty.
+
+    The tick doubles as the interruptible sleep, so ^C lands within a second.
+    KeyboardInterrupt propagates (the caller disarms peak-wait).
+    Never write the ticking line to a log file / pipe: one line only there.
+    """
+    if sys.stdout.isatty():
+        try:
+            while True:
+                rem = target_epoch - time.time()
+                if rem <= 0:
+                    break
+                sys.stdout.write(
+                    f"\r\033[2K[peak-wait] {_fmt_dur(rem)} until off-peak "
+                    f"({label}) - ^C cancels")
+                sys.stdout.flush()
+                time.sleep(min(1.0, rem))
+            sys.stdout.write("\r\033[2K")
+            sys.stdout.flush()
+        except KeyboardInterrupt:
+            sys.stdout.write("\r\033[2K")
+            sys.stdout.flush()
+            raise
+        return
+    rem = target_epoch - time.time()
+    print(f"[peak-wait] waiting {_fmt_dur(rem)} until off-peak ({label}) - ^C cancels")
+    while True:
+        rem = target_epoch - time.time()
+        if rem <= 0:
+            return
+        time.sleep(min(30.0, rem))
+
+
+def _gate_peak():
+    """Hook 'before_ai_processing': hold the request until peak hours are over."""
+    if not _wait_peak:
+        return
+    if _PEAK is None:
+        return
+    if not _in_peak():
+        return  # still armed, nothing to wait for right now
+    target = _peak_end_epoch()
+    if target is None:
+        print("[peak-wait] PEAK_HOURS covers all time - cannot wait, proceeding")
+        return
+    label = _end_label(target)
+    try:
+        _wait_until(target, label)
+    except KeyboardInterrupt:
+        _set_wait_peak(False)
+        print("[peak-wait] cancelled - peak-wait OFF")
+        raise
+    green = Config.colors.get("green", "")
+    reset = Config.colors.get("reset", "")
+    print(f"{green}[peak-wait] off-peak now ({label}) - resuming{reset}")
+
+
+def _windows_local():
+    """Peak windows as 'UTC window -> local window' strings."""
+    if _PEAK is None:
+        return []
+    day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    base = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    out = []
+    for start, end, days in _PEAK["windows"]:
+        start_dt = (base + timedelta(minutes=start)).astimezone()
+        end_dt = (base + timedelta(minutes=end)).astimezone()
+        tz = start_dt.strftime("%Z")
+        utc_part = f"{start // 60:02d}:{start % 60:02d}-{end // 60:02d}:{end % 60:02d}Z"
+        loc_part = f"{start_dt:%H:%M}-{end_dt:%H:%M}"
+        if tz:
+            loc_part += f" {tz}"
+        if end <= start:
+            loc_part += " (+1d)"
+        days_part = ""
+        if days is not None and len(days) < 7:
+            days_part = "@" + ",".join(day_names[d] for d in sorted(days)) + " "
+        out.append(f"{days_part}{utc_part} -> {loc_part}")
+    return out
+
+
+def _print_peak_state():
+    """Shared body of /peak-wait status and its on/off confirmations."""
+    print("--- peak-wait ---")
+    print(f"  mode: {'ON (waits out peak windows)' if _wait_peak else 'OFF'}")
+    if _PEAK is None:
+        print("  peak hours: not configured (needs PEAK_MULT>1 and PEAK_HOURS)")
+        return
+    print(f"  PEAK_MULT: {_PEAK['mult']:g}")
+    in_peak = _in_peak()
+    print(f"  now: {'PEAK' if in_peak else 'off-peak'}")
+    if in_peak:
+        target = _peak_end_epoch()
+        if target is not None:
+            print(f"  peak ends: {_end_label(target)} "
+                  f"(in {_fmt_dur(target - time.time())})")
+    for line in _windows_local():
+        print(f"  window: {line}")
+
+
+def _set_wait_peak(value):
+    """Arm/disarm the peak-wait gate (module state, survives one request cycle)."""
+    global _wait_peak
+    _wait_peak = bool(value)
+
+
+def _cmd_peak_wait(args=""):
+    """`/peak-wait on|off|status` — pause AI requests during peak hours."""
+    arg = (args or "").strip().lower()
+    if arg == "on":
+        if _PEAK is None:
+            print("[peak-wait] cannot enable: set PEAK_MULT>1 and PEAK_HOURS")
+            return
+        _set_wait_peak(True)
+        print("[peak-wait] ON - AI requests wait for off-peak")
+        _print_peak_state()
+        return
+    if arg == "off":
+        _set_wait_peak(False)
+        print("[peak-wait] OFF")
+        return
+    if arg not in ("", "status"):
+        print("usage: /peak-wait on|off|status")
+        return
+    _print_peak_state()
 
 
 def _reported_cost(usage):
@@ -341,13 +521,21 @@ def create_plugin(ctx):
     global _PRICES, _PEAK, _session_cost, _request_count, _est_total, _has_reported
     _PRICES = _load_prices()
     _PEAK = _load_peak()
+    _set_wait_peak(False)
+    _usage_history.clear()
+
+    # Peak-wait gate: blocks AI requests during peak windows. Registered even
+    # when pricing is off, since /peak-wait only needs PEAK_MULT/PEAK_HOURS.
+    ctx.register_hook("before_ai_processing", _gate_peak)
+    ctx.register_command("peak-wait", _cmd_peak_wait,
+                         "Pause AI requests during peak hours (/peak-wait on|off|status)")
+
     if _PRICES is None:
         return {}
     _session_cost = 0.0
     _request_count = 0
     _est_total = 0.0
     _has_reported = False
-    _usage_history.clear()
 
     def _on_usage_data(usage):
         global _session_cost, _request_count, _est_total, _has_reported

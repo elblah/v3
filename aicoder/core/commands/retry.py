@@ -1,11 +1,51 @@
 """
 Retry command implementation - minimalist approach
+
+Includes `/retry at HH:MM`: a plain one-shot scheduler that sleeps until a
+local wall-clock time and then retries the last request. Nothing more - it has
+no relationship with peak pricing or the /peak-wait gate.
 """
 
+import sys
+import time
+from datetime import datetime, timedelta
 from typing import List
 from .base import BaseCommand, CommandResult
 from aicoder.core.config import Config
 from aicoder.utils.log import LogUtils
+
+
+def _fmt_dur(secs: float) -> str:
+    """Seconds -> HH:MM:SS (days prefixed when longer than a day)."""
+    secs = int(max(0, secs))
+    days, rem = divmod(secs, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, seconds = divmod(rem, 60)
+    text = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+    return f"{days}d {text}" if days else text
+
+
+def _countdown(target_epoch: float, label: str) -> None:
+    """Block until target_epoch, ticking once per second on a tty."""
+    if sys.stdout.isatty():
+        while True:
+            rem = target_epoch - time.time()
+            if rem <= 0:
+                break
+            sys.stdout.write(f"\r\033[2K[retry] {_fmt_dur(rem)} until {label} "
+                             "- ^C cancels")
+            sys.stdout.flush()
+            time.sleep(min(1.0, rem))
+        sys.stdout.write("\r\033[2K")
+        sys.stdout.flush()
+        return
+    rem = target_epoch - time.time()
+    print(f"[retry] waiting {_fmt_dur(rem)} until {label} - ^C cancels")
+    while True:
+        rem = target_epoch - time.time()
+        if rem <= 0:
+            return
+        time.sleep(min(30.0, rem))
 
 
 class RetryCommand(BaseCommand):
@@ -35,6 +75,13 @@ class RetryCommand(BaseCommand):
         # Handle /retry help
         if len(args) >= 1 and args[0].lower() == "help":
             self.show_help()
+            return CommandResult(should_quit=False, run_api_call=False)
+
+        # Handle /retry at HH:MM
+        if len(args) >= 1 and args[0].lower() == "at":
+            if len(args) >= 2:
+                return self.handle_at(args[1])
+            LogUtils.error("[*] Usage: /retry at HH:MM (local time)")
             return CommandResult(should_quit=False, run_api_call=False)
 
         # Handle /retry limit [n]
@@ -102,6 +149,38 @@ class RetryCommand(BaseCommand):
         current = Config.effective_max_backoff()
         LogUtils.print(f"[*] Current max backoff: {current}s")
 
+    def handle_at(self, value: str) -> CommandResult:
+        """Handle /retry at HH:MM — sleep until that local wall time, then retry.
+
+        Self-contained scheduler: no plugins, no hooks, no shared state with
+        the peak-wait gate (peak-wait is a pricing feature, this is not).
+        """
+        try:
+            hour_s, minute_s = value.split(":")
+            hour, minute = int(hour_s), int(minute_s)
+            if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                raise ValueError
+        except (AttributeError, TypeError, ValueError):
+            LogUtils.error("[*] Invalid time. Use: /retry at HH:MM (local time)")
+            return CommandResult(should_quit=False, run_api_call=False)
+
+        now = datetime.now()
+        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+
+        label = target.strftime("%H:%M") + (target.strftime(" %Z").rstrip()
+                                            if target.strftime("%Z") else "")
+        if target.date() != now.date():
+            label += " (tomorrow)"
+        try:
+            _countdown(target.timestamp(), label)
+        except KeyboardInterrupt:
+            print("\r\033[2K[retry] cancelled - not retrying")
+            return CommandResult(should_quit=False, run_api_call=False)
+        LogUtils.print(f"[retry] {label} reached - retrying last request")
+        return CommandResult(should_quit=False, run_api_call=True)
+
     def show_help(self) -> None:
         """Show retry command help"""
         current_limit = Config.effective_max_retries()
@@ -110,6 +189,7 @@ class RetryCommand(BaseCommand):
         
         help_text = f"""Usage:
   /retry              Retry the last message
+  /retry at HH:MM     Defer the retry until that local time (^C cancels)
   /retry limit        Show current retry limit
   /retry limit <n>    Set retry limit (0 = unlimited)
   /retry max_backoff        Show current max backoff
