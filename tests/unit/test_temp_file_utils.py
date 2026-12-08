@@ -14,6 +14,18 @@ from aicoder.utils.temp_file_utils import (
     write_temp_file
 )
 
+@pytest.fixture(autouse=True)
+def isolated_cwd(tmp_path, monkeypatch):
+    """Run each test inside its own directory.
+
+    get_temp_dir() resolves to ./tmp relative to the current working directory.
+    Tests must never touch the project's real ./tmp tree: it is gitignored and
+    holds unversioned work, so any cleanup here has to stay inside tmp_path.
+    """
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
 class TestGetTempDir:
     """Test get_temp_dir function."""
 
@@ -25,14 +37,22 @@ class TestGetTempDir:
 
     def test_creates_local_tmp_directory(self):
         """Test creates ./tmp directory if it doesn't exist."""
-        # Remove if exists
-        local_tmp = "./tmp"
-        if os.path.exists(local_tmp):
-            import shutil
-            shutil.rmtree(local_tmp)
+        assert not os.path.exists("./tmp")
 
         result = get_temp_dir()
         assert os.path.isdir(result)
+
+    def test_keeps_existing_content_of_local_tmp(self):
+        """Test existing files in ./tmp are preserved, never deleted."""
+        os.makedirs("./tmp", exist_ok=True)
+        keep = os.path.join("./tmp", "keep.txt")
+        with open(keep, "w", encoding="utf-8") as f:
+            f.write("unversioned work")
+
+        result = get_temp_dir()
+
+        assert os.path.isdir(result)
+        assert os.path.isfile(keep)
 
     def test_fallback_to_env_tmpdir(self):
         """Test TMPDIR environment variable affects temp directory choice."""

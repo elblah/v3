@@ -7,6 +7,18 @@ import tempfile
 import os
 
 
+@pytest.fixture(autouse=True)
+def isolated_cwd(tmp_path, monkeypatch):
+    """Run each test in its own directory.
+
+    get_temp_dir() resolves to ./tmp relative to the cwd, which in the project
+    is a gitignored scratch area holding unversioned work. Tests must only ever
+    write inside tmp_path.
+    """
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
 class TestTempFileUtils:
     """Test temporary file utility functions"""
 
