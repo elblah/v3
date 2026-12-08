@@ -4,7 +4,9 @@ tmux.py - Tmux session management for AI Coder
 Session markers for pane scrollback, restore-session, and wintitle.
 """
 
+import atexit
 import os
+import shlex
 import subprocess
 import sys
 from datetime import datetime
@@ -15,6 +17,9 @@ MARKER_PREFIX = "[tmux]"
 MARKER_TEXT = "session-start"
 WINTITLE_FILE = ".aicoder/tmux-wintitle"
 WINTITLE_FILE_DISABLED = ".aicoder/_tmux-wintitle"
+# Presence-only marker: exists => raw pty capture enabled for this project.
+LOG_MARKER_FILE = ".aicoder/tmux-log"
+LOG_DIR = ".aicoder/logs/tmux"
 # When set, this env var wins over both files and all /tmux wintitle subcommands
 OVERRIDE_ENV = "AICODER_TMUX_WINTITLE_OVERRIDE"
 # Title is interpolated into a bash script (see _apply_title) — whitelist only
@@ -39,6 +44,32 @@ def _pane_target():
     if pane.startswith("%") and pane[1:].isdigit():
         return pane
     return ""
+
+
+def _allocate_log_path(log_dir):
+    """Exclusively create an empty log file inside log_dir, return its path.
+
+    Two aicoders can start in the same project within the same second, so the
+    timestamp alone is not unique. O_CREAT|O_EXCL makes the winner unambiguous
+    without locks; the loser gets a -N suffix. Pre-creating is safe because the
+    pty pipe appends to the file. Returns None on failure.
+    """
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+    except OSError:
+        return None
+    base = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    for suffix in [""] + [f"-{i}" for i in range(1, 100)]:
+        path = os.path.join(log_dir, base + suffix + ".log")
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+        os.close(fd)
+        return path
+    return None
 
 
 def create_plugin(ctx):
@@ -218,6 +249,132 @@ def create_plugin(ctx):
             _apply_title(name)
             return f"Wintitle set to: {name}"
 
+    # --- raw pty logging (opt-in per project) -------------------------------
+    # pipe-pane runs on the tmux server, so capture survives this process
+    # dying. It is not bounded by history-limit — that cap applies to
+    # capture-pane (scrollback buffer), not to a piped pty stream.
+    log_session_path = None  # set only when THIS process started a pipe
+
+    def _log_marker_path():
+        return os.path.join(os.getcwd(), LOG_MARKER_FILE)
+
+    def _log_dir_path():
+        return os.path.join(os.getcwd(), LOG_DIR)
+
+    def _log_enabled():
+        return os.path.isfile(_log_marker_path())
+
+    def _allocate_log_path_here():
+        """Exclusively create an empty log file in this project's log dir."""
+        path = _allocate_log_path(_log_dir_path())
+        if path is None:
+            LogUtils.warn(f"[tmux] cannot allocate a log file under {LOG_DIR}")
+        return path
+
+    def _tmux_on_pane(subcmd, *args, timeout=3):
+        """Run a tmux subcommand targeted at our own pane. None if no pane."""
+        pane = _pane_target()
+        if not pane:
+            return None
+        try:
+            return subprocess.run(["tmux", subcmd, "-t", pane] + list(args),
+                                  capture_output=True, text=True, timeout=timeout)
+        except Exception:
+            return None
+
+    def _log_pipe_running():
+        r = _tmux_on_pane("display-message", "-p", "#{pane_pipe}")
+        return bool(r is not None and r.stdout.strip() == "1")
+
+    def _log_pipe_close():
+        _tmux_on_pane("pipe-pane")
+
+    def _log_pipe_start():
+        """Close any stale pipe, then pipe this pane into a fresh file."""
+        nonlocal log_session_path
+        if not _pane_target():
+            LogUtils.warn("[tmux] cannot start log: TMUX_PANE not set")
+            return None
+        path = _allocate_log_path_here()
+        if not path:
+            return None
+        # `pipe-pane -o` alone would keep an existing pipe and silently send
+        # output to the OLD file. Close first, unconditionally.
+        _log_pipe_close()
+        r = _tmux_on_pane("pipe-pane", "cat >> " + shlex.quote(path))
+        if r is None or r.returncode != 0:
+            err = r.stderr.strip() if r is not None else "no pane target"
+            LogUtils.warn(f"[tmux] pipe-pane failed: {err or 'unknown error'}")
+            return None
+        log_session_path = path
+        return path
+
+    def _close_owned_pipe():
+        """Best-effort close at exit. Never raises."""
+        if log_session_path is None:
+            return
+        _log_pipe_close()
+
+    atexit.register(_close_owned_pipe)
+
+    def _handle_log(parts):
+        nonlocal log_session_path
+        arg = parts[0] if parts else ""
+
+        if not arg or arg == "show":
+            running = _log_pipe_running()
+            out = [f"Log: {'on' if _log_enabled() else 'off'}"]
+            if log_session_path:
+                try:
+                    size = os.path.getsize(log_session_path)
+                except OSError:
+                    size = 0
+                out.append(f"File: {log_session_path} ({size} bytes)")
+            elif running:
+                out.append("File: (pipe started by an earlier session, path unknown)")
+            pane = _pane_target()
+            out.append(f"Pane: {pane or '(not in tmux)'}")
+            out.append(f"Pipe: {'running' if running else 'not running'}")
+            if _log_enabled() and not running:
+                out.append("note: enabled, but nothing is being captured on this pane")
+            return "\n".join(out)
+
+        if arg in TRUTHY:
+            was_enabled = _log_enabled()
+            marker = _log_marker_path()
+            try:
+                os.makedirs(os.path.dirname(marker), exist_ok=True)
+                with open(marker, "w") as f:
+                    f.write(datetime.now().isoformat(timespec="seconds") + "\n")
+            except OSError as e:
+                return f"Log NOT enabled: cannot write {LOG_MARKER_FILE}: {e}"
+            path = _log_pipe_start()
+            if not path:
+                return "Log marker written, but pipe-pane failed — see warning above."
+            msg = f"Log on. Writing raw pty output to:\n  {path}"
+            if not was_enabled:
+                msg += ("\nnote: this is the raw terminal stream — it may capture "
+                        "secrets echoed in this pane and grows without limit.")
+            return msg
+
+        if arg in FALSY:
+            try:
+                os.unlink(_log_marker_path())
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                return f"Log pipe closed, but marker not removed: {e}"
+            _log_pipe_close()
+            done = (f"Log off. Closed: {log_session_path}" if log_session_path
+                    else "Log off.")
+            log_session_path = None
+            return done
+
+        return ("Usage: /tmux log [on|off]\n"
+                "  log      - Show state, file path, size, pane\n"
+                f"  log on   - Enable capture (creates {LOG_MARKER_FILE})\n"
+                "  log off  - Disable capture and close the pipe")
+
     def handle_tmux(args_str):
         """Handle /tmux command"""
         parts = args_str.strip().split()
@@ -240,6 +397,8 @@ def create_plugin(ctx):
             return _restore_session(ctx, mode)
         elif cmd == "wintitle":
             return _handle_wintitle(parts[1:])
+        elif cmd == "log":
+            return _handle_log(parts[1:])
         elif cmd in ("help", ""):
             return (
                 "Usage: /tmux <subcommand>\n"
@@ -252,13 +411,18 @@ def create_plugin(ctx):
                 "  wintitle reset           - Reset to current directory name\n"
                 "  wintitle <custom name>   - Set custom window title\n"
                 "  note: while bg jobs run, title gains ' (bg:N)' suffix\n"
+                "  log                      - Show log state, file, size, pane\n"
+                "  log on                   - Capture this pane to .aicoder/logs/tmux/\n"
+                "  log off                  - Stop capture, close the pipe\n"
+                f"  note: log is opt-in per project via {LOG_MARKER_FILE}\n"
                 f"  note: {OVERRIDE_ENV} env var, when set, overrides all of the above\n"
                 "  help                     - Show this help"
             )
         else:
             return f"Unknown subcommand: {cmd}. Try /tmux help"
 
-    ctx.register_command("tmux", handle_tmux, "Tmux session management (restore-session, wintitle)")
+    ctx.register_command("tmux", handle_tmux,
+                         "Tmux session management (restore-session, wintitle, log)")
     # bg_jobs (producer) emits the running-job count; this plugin owns the rename.
     ctx.register_hook("on_bg_jobs_changed", _on_bg_jobs_changed)
 
@@ -272,6 +436,18 @@ def create_plugin(ctx):
             LogUtils.info("[tmux] wintitle file exists, will apply on session init")
         ctx.register_hook("after_session_initialized", lambda *_: _set_wintitle_from_file()
                           if os.path.isfile(_wintitle_filepath()) else None)
+
+    # Start pty capture on session init if this project opted in. Runs after
+    # the session is up so the log file exists while the session is usable.
+    if _log_enabled():
+        def _start_log_on_init(*_):
+            path = _log_pipe_start()
+            if path:
+                LogUtils.info(f"[tmux] pty log: {path}")
+            else:
+                LogUtils.warn("[tmux] pty log enabled but capture did not start")
+
+        ctx.register_hook("after_session_initialized", _start_log_on_init)
 
     return {"name": "tmux"}
 
