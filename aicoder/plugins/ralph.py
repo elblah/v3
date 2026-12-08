@@ -127,7 +127,7 @@ class RalphCommand:
 Ralph Plugin - Self-referential AI loops
 
 Usage:
-  /ralph "prompt" [--max-iterations N] [--forever] [--continuous] [--completion-promise "TEXT"] [--reset-context|--forget|--fresh]
+  /ralph "prompt" [--max-iterations N|--max N] [--forever] [--continuous] [--completion-promise "TEXT"] [--reset-context|--forget|--fresh]
 
 Commands:
   /ralph <prompt>           Start Ralph loop with prompt
@@ -137,6 +137,7 @@ Commands:
 
 Options:
   --max-iterations N        Stop after N iterations (default: 10)
+  --max N                   Alias for --max-iterations (also --max=N)
   --forever                 Run forever (equivalent to --max-iterations 0)
   --continuous              Loop until max iterations, ignore completion promise
   --completion-promise TEXT Phrase that signals completion (default: DONE)
@@ -165,6 +166,7 @@ Completion:
 Examples:
   /ralph "Build a REST API for todos"
   /ralph "Fix the auth bug" --max-iterations 20
+  /ralph "Fix the auth bug" --max 20
   /ralph "Refactor code" --forever
   /ralph "Improve test coverage" --continuous --max-iterations 20
   /ralph "Analyze this codebase" --reset-context
@@ -341,13 +343,18 @@ This is the user guidance set at the start of the loop process:
         while i < len(parts):
             part = parts[i]
 
-            if part == "--max-iterations" and i + 1 < len(parts):
+            # --max is a short alias for --max-iterations; both accept "N" and "=N".
+            # A dangling flag with no value stays part of the prompt (legacy behaviour).
+            flag_name, _, inline_value = part.partition("=")
+            has_value = bool(inline_value) or i + 1 < len(parts)
+            if flag_name in ("--max-iterations", "--max") and has_value:
+                value = inline_value if inline_value else parts[i + 1]
+                i += 1 if inline_value else 2
+
                 try:
-                    result["max_iterations"] = int(parts[i + 1])
-                    i += 2
+                    result["max_iterations"] = int(value)
                 except ValueError:
-                    LogUtils.error("Invalid --max-iterations value")
-                    i += 2
+                    LogUtils.error(f"Invalid {flag_name} value: {value}")
             elif part == "--forever":
                 result["max_iterations"] = 0
                 i += 1

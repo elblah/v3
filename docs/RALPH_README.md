@@ -41,11 +41,13 @@ That's it! The loop will run forever until:
 
 **Options:**
 - `--max-iterations N` - Stop after N iterations (default: unlimited)
+- `--max N` - Short alias for `--max-iterations` (also accepts `--max=N`)
 - `--completion-promise "TEXT"` - Completion phrase (default: IMPLEMENTATION_FINISHED)
 
 **Examples:**
 ```bash
 /ralph "Fix the auth bug" --max-iterations 20
+/ralph "Fix the auth bug" --max 20
 /ralph "Refactor code" --completion-promise "DONE"
 /ralph "Create tests" --completion-promise "ALL_TESTS_PASSING"
 ```
@@ -125,10 +127,10 @@ Output <promise>IMPLEMENTATION_FINISHED</promise> when done.
 
 ### 4. Safety Limits
 
-Always use `--max-iterations` as a safety net:
+Always use `--max-iterations` (or its short form `--max`) as a safety net:
 
 ```bash
-/ralph "Try to implement feature X" --max-iterations 20
+/ralph "Try to implement feature X" --max 20
 ```
 
 ## When to Use Ralph
