@@ -33,6 +33,7 @@ from aicoder.utils.bool_utils import TRUTHY, FALSY
 REGISTRY = [
     ".aicoder/history",                  # raw user prompts (JSONL)
     ".aicoder/current-session.jsonl",    # full session autosave
+    ".aicoder/logs/sessions",            # pre-compaction session archives
     ".aicoder/last-request.json",        # debug: full API request (incl. API key header)
     ".aicoder/last-response.log",        # debug: raw response dump
     ".aicoder/last-response.json",       # debug: raw response dump
