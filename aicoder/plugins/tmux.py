@@ -341,6 +341,10 @@ def create_plugin(ctx):
 
         if arg in TRUTHY:
             was_enabled = _log_enabled()
+            # Already capturing from this process: keep the current file. Starting
+            # again would orphan a still-open log and split the session in two.
+            if log_session_path and _log_pipe_running():
+                return f"Log already on: {log_session_path}"
             marker = _log_marker_path()
             try:
                 os.makedirs(os.path.dirname(marker), exist_ok=True)
