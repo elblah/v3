@@ -21,11 +21,12 @@ MIN_REPEATS times anywhere in the window aborts legitimate structured output
 The plugin prints the abort notice itself; the core only honors the request
 and returns the prompt.
 
-Disable:
-  - command /loop-detector off (session override; on|off, no args shows status)
-  - env AICODER_LOOP_DETECTOR=0 (0/false/no/off/disable/...)
+Enable (off by default: it produced false positives on legitimate structured
+output, aborting real turns):
+  - command /loop-detector on (session override; on|off, no args shows status)
+  - env AICODER_LOOP_DETECTOR=1 (1/true/yes/on/enable/...)
   - NVIDIA NIM (free tier): a runaway model costs nothing there, so the
-    detector stays off by default.
+    detector stays off even when the env var asks for it.
 """
 
 from aicoder.core.config import Config
@@ -74,19 +75,19 @@ def _detector_state() -> tuple[bool, str]:
     Re-read per response so a mid-session model switch is honored; the reason
     string is only shown by /loop-detector.
     """
-    if not env_bool("AICODER_LOOP_DETECTOR", True):
-        return False, "AICODER_LOOP_DETECTOR=0"
+    if not env_bool("AICODER_LOOP_DETECTOR", False):
+        return False, "off by default (AICODER_LOOP_DETECTOR=1 to enable)"
     # NVIDIA NIM is a free tier: a looping model there costs nothing.
     if "nvidia" in Config.base_url().lower():
         return False, "off by default on NVIDIA NIM (free tier)"
-    return True, "default"
+    return True, "AICODER_LOOP_DETECTOR=1"
 
 
 def create_plugin(ctx):
     pending = {}
     window = {}
-    enabled = True
-    reason = "default"
+    enabled = False
+    reason = "off by default"
     override = None  # None = env/default rules; True/False = forced via command
 
     def _refresh():
@@ -157,7 +158,7 @@ def create_plugin(ctx):
             f"- trips when a run of 1-{NEEDLE_WORDS} words repeats "
             f"back-to-back {MIN_REPEATS}x inside a {WINDOW_WORDS}-word window\n"
             f"- /loop-detector on|off - override for this session\n"
-            f"- AICODER_LOOP_DETECTOR=0 in the environment - persistent off\n"
+            f"- AICODER_LOOP_DETECTOR=1 in the environment - persistent on\n"
         )
 
     ctx.register_hook("on_stream_start", _on_stream_start)
