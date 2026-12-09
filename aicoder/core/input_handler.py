@@ -43,11 +43,13 @@ class InputHandler:
         # Load history BEFORE creating readline interface
         self._load_prompt_history()
 
-        # Set history file
-        try:
-            readline.read_history_file()
-        except:
-            pass
+        # Set history file (readline default is ~/.history) - skipped when
+        # prompt history is disabled via AICODER_HISTORY_MAX=0
+        if prompt_history.is_enabled():
+            try:
+                readline.read_history_file()
+            except Exception:
+                pass
 
         # Setup completion
         readline.set_completer(self._completer)

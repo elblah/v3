@@ -1,6 +1,11 @@
 """
 Simple JSONL prompt history
 Module-based implementation for simplicity and clarity
+
+Environment:
+    AICODER_HISTORY_MAX  Number of prompts kept in .aicoder/history (default 30).
+                         Set to 0 to disable prompt history entirely (nothing is
+                         saved, nothing is loaded, up-arrow history is empty).
 """
 
 import os
@@ -11,12 +16,17 @@ from typing import List, Dict
 # Module state - set once at import time
 _HISTORY_PATH: str | None = None
 _MAX_HISTORY_LINES = int(os.environ.get("AICODER_HISTORY_MAX", 30))
+# AICODER_HISTORY_MAX=0 (or any non-positive value) disables prompt history entirely
+_HISTORY_DISABLED = _MAX_HISTORY_LINES <= 0
 _SAVE_COUNT = 0
 _TRUNCATE_INTERVAL = 10  # truncate every 10 saves
 
 
 def _init_history_path() -> str | None:
     """Initialize history path - called once at module import"""
+    if _HISTORY_DISABLED:
+        return None
+
     aicoder_dir = ".aicoder"
     history_path = os.path.join(aicoder_dir, "history")
 
@@ -34,6 +44,11 @@ def _init_history_path() -> str | None:
 _HISTORY_PATH = _init_history_path()
 
 
+def is_enabled() -> bool:
+    """Return True if prompt history is enabled"""
+    return _HISTORY_PATH is not None
+
+
 def _truncate_if_needed() -> None:
     """Truncate history file to keep only last N lines"""
     if not _HISTORY_PATH:
@@ -46,7 +61,7 @@ def _truncate_if_needed() -> None:
         with open(_HISTORY_PATH, "r", encoding="utf-8") as f:
             lines = f.readlines()
 
-        if len(lines) <= _MAX_HISTORY_LINES:
+        if len(lines) <= _MAX_HISTORY_LINES or _MAX_HISTORY_LINES <= 0:
             return
 
         # Keep only last N lines

@@ -267,3 +267,42 @@ class TestHistoryPathInitialization:
                     assert result is None
         finally:
             shutil.rmtree(test_dir, ignore_errors=True)
+
+
+class TestHistoryDisabledByEnv:
+    """Test AICODER_HISTORY_MAX=0 disables prompt history."""
+
+    def test_init_history_path_returns_none_when_disabled(self):
+        """A non-positive max means no history path and no .aicoder creation."""
+        from aicoder.core.prompt_history import _init_history_path
+
+        with patch('aicoder.core.prompt_history._HISTORY_DISABLED', True):
+            with patch('os.makedirs') as makedirs_mock:
+                assert _init_history_path() is None
+                makedirs_mock.assert_not_called()
+
+    def test_is_enabled_tracks_path(self):
+        """is_enabled() reflects whether a history path is configured."""
+        from aicoder.core import prompt_history
+
+        with patch('aicoder.core.prompt_history._HISTORY_PATH', None):
+            assert prompt_history.is_enabled() is False
+        with patch('aicoder.core.prompt_history._HISTORY_PATH', 'x.jsonl'):
+            assert prompt_history.is_enabled() is True
+
+    def test_truncate_noop_when_max_zero(self):
+        """Truncation must not rewrite the file when max is zero."""
+        from aicoder.core import prompt_history
+
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.jsonl', delete=False) as f:
+            f.write('{"prompt": "a"}\n{"prompt": "b"}\n')
+            temp_path = f.name
+
+        try:
+            with patch('aicoder.core.prompt_history._HISTORY_PATH', temp_path):
+                with patch('aicoder.core.prompt_history._MAX_HISTORY_LINES', 0):
+                    prompt_history._truncate_if_needed()
+            with open(temp_path, 'r') as f:
+                assert len(f.readlines()) == 2
+        finally:
+            os.unlink(temp_path)
