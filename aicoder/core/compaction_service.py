@@ -31,6 +31,9 @@ class CompactionService:
 
     def __init__(self, api_client):
         self.api_client = api_client
+        # Context size (tokens) the current summary is written from — the basis
+        # of the proportional summary budget. Set by each compaction entry point.
+        self._basis_tokens = 0
         # Streaming client for API calls
         self.streaming_client = None
         if api_client:
@@ -100,6 +103,7 @@ class CompactionService:
         if len(old_groups) == 0:
             return messages  # Nothing old enough to compact
 
+        self._basis_tokens = self._estimate_tokens(messages)
         try:
             summary = self._get_ai_summary(old_groups)
             summary_message = self._create_summary_message(summary)
@@ -337,7 +341,12 @@ Guidelines:
 - Be specific: file paths, function names, line numbers
 - Be assertive: no questions at the end
 - No meta-commentary: the summary IS the output
-- 800-1500 tokens depending on complexity"""
+- HARD LIMIT: at most ~{self._summary_budget_tokens()} tokens
+  ({Config.compact_summary_max_chars(self._basis_tokens)} characters) - a
+  ceiling, not a target.
+  Stop when the facts are covered. Terse bullets only - no code blocks, no
+  transcripts, no restating of system/developer rules (they are already in
+  context). Anything longer is truncated."""
 
         try:
             system_prompt = """You are a helpful AI assistant tasked with summarizing conversations for context preservation.
@@ -464,8 +473,39 @@ Prioritize:
         """Create summary message (user role to avoid model issues)"""
         return {
             "role": "user",
-            "content": f"[SUMMARY] {summary}",
+            "content": f"[SUMMARY] {self._cap_summary(summary)}",
         }
+
+    def _summary_budget_tokens(self) -> int:
+        """Summary budget in tokens for the current compaction (0 = unlimited)."""
+        try:
+            return Config.compact_summary_budget_tokens(self._basis_tokens)
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _estimate_tokens(messages: List[Dict[str, Any]]) -> int:
+        """Estimate context size in tokens; 0 when the estimator is unavailable."""
+        try:
+            from aicoder.core.token_estimator import message_tokens
+            return sum(message_tokens(m) for m in messages)
+        except Exception:
+            return 0
+
+    def _cap_summary(self, text: str) -> str:
+        """Enforce the configured summary budget (0 = unlimited).
+
+        The prompt asks for the limit, this guarantees it: truncate on a line
+        boundary (fallback: word boundary) and mark the cut."""
+        limit = Config.compact_summary_max_chars(self._basis_tokens)
+        if limit <= 0 or len(text) <= limit:
+            return text
+        cut = text.rfind("\n", 0, limit)
+        if cut < limit // 2:
+            cut = text.rfind(" ", 0, limit)
+        if cut <= 0:
+            cut = limit
+        return text[:cut].rstrip() + f"\n\n[summary truncated at {limit} chars]"
 
     def _replace_messages_with_summary(
         self,

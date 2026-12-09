@@ -983,6 +983,87 @@ class Config:
         return int(os.environ.get("COMPACT_PROTECT_ROUNDS", "2"))
 
     @staticmethod
+    def compact_summary_percent() -> int:
+        """
+        Get the proportional cap of a summary, in % of the context at compaction.
+
+        CACHE_COMPACT_SUMMARY_PERCENT (default 10, 0 = fixed cap only).
+        A fixed cap is arbitrary: a summary written from 65k of context does not
+        need the same room as one written from 200k. 10% scales with the input
+        and keeps the summary from dominating the post-compaction floor.
+        """
+        try:
+            return int(os.environ.get("CACHE_COMPACT_SUMMARY_PERCENT", "10"))
+        except ValueError:
+            return 10
+
+    @staticmethod
+    def compact_summary_min_tokens() -> int:
+        """
+        Get the floor of the proportional summary cap, in tokens.
+
+        CACHE_COMPACT_SUMMARY_MIN_TOKENS (default 4000, 0 = no floor).
+        Keeps early/small compactions from starving the summary.
+        """
+        try:
+            return int(os.environ.get("CACHE_COMPACT_SUMMARY_MIN_TOKENS", "4000"))
+        except ValueError:
+            return 4000
+
+    @staticmethod
+    def compact_summary_max_tokens() -> int:
+        """
+        Get the absolute ceiling of a compaction summary, in tokens.
+
+        CACHE_COMPACT_SUMMARY_MAX_TOKENS (default 10000, 0 = no ceiling).
+        The summary becomes the retained context, so it needs room for real
+        detail — but an uncapped summary grows into a novel and swallows the
+        post-compaction budget. This is a ceiling, not a target.
+        """
+        try:
+            return int(os.environ.get("CACHE_COMPACT_SUMMARY_MAX_TOKENS", "10000"))
+        except ValueError:
+            return 10000
+
+    @staticmethod
+    def compact_summary_budget_tokens(basis_tokens: int = 0) -> int:
+        """
+        Resolve the summary budget in tokens for one compaction.
+
+        basis_tokens is the live context size when the summary is requested.
+        With basis > 0 and compact_summary_percent() > 0 the budget is
+        percent% of that size, clamped to
+        [compact_summary_min_tokens(), compact_summary_max_tokens()].
+        Without a basis (module-level instructions) the ceiling is used.
+        0 means unlimited.
+        """
+        ceiling = Config.compact_summary_max_tokens()
+        percent = Config.compact_summary_percent()
+        if basis_tokens > 0 and percent > 0:
+            budget = basis_tokens * percent // 100
+        else:
+            budget = ceiling
+        floor = Config.compact_summary_min_tokens()
+        if budget > 0 and floor > 0:
+            budget = max(budget, floor)
+        if budget > 0 and ceiling > 0:
+            budget = min(budget, ceiling)
+        return budget
+
+    @staticmethod
+    def compact_summary_max_chars(basis_tokens: int = 0) -> int:
+        """
+        Get the summary budget in characters (0 = unlimited).
+
+        Derived from compact_summary_budget_tokens() at ~4 chars/token, because
+        the summarizer prompt and the truncation guard work on characters.
+        """
+        tokens = Config.compact_summary_budget_tokens(basis_tokens)
+        if tokens <= 0:
+            return 0
+        return tokens * 4
+
+    @staticmethod
     def compaction_send_tools() -> bool:
         """
         Get whether tool definitions are included in compaction summarizer requests.

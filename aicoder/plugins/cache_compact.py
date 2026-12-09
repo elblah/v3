@@ -27,6 +27,13 @@ Env:
 - CACHE_COMPACT_THRESHOLD   trigger % of context size (default 65, 0 = disabled)
 - CACHE_COMPACT_KEEP_PERCENT  keep N% of recent context after [SUMMARY] (default 15)
 - CACHE_COMPACT_AUTOFIRE_MAX  immediate compaction turns per cycle (default 2, 0 = off)
+- CACHE_COMPACT_SUMMARY_PERCENT  summary budget as % of the context size at
+  compaction time (default 10, 0 = use the fixed ceiling only)
+- CACHE_COMPACT_SUMMARY_MIN_TOKENS  floor of the proportional budget
+  (default 4000, 0 = no floor)
+- CACHE_COMPACT_SUMMARY_MAX_TOKENS  absolute ceiling of the summary size in
+  tokens (default 10000, 0 = no ceiling; converted to chars at 4 chars/token).
+  Stated in the compaction demand and enforced by truncation on a line boundary.
 - CACHE_COMPACT_DEBUG=1     verbose log: injection events
 """
 
@@ -47,51 +54,135 @@ PASSIVE_INSTRUCTION = """If you're at a natural breakpoint and the conversation 
 _RE_COMPACT_TAG_LEADING = re.compile(r"^[*_`#\s]*(\[COMPACT_SUMMARY\])")
 _RE_SYSTEM_REMINDER = re.compile(r"\n\n<system-reminder>.*?</system-reminder>", re.DOTALL)
 
-_INSTRUCTION_BODY = (
-    "Your next message must BE the compaction summary:\n"
-    "1. Do NOT call any tools\n"
-    "2. Begin your VISIBLE reply with [COMPACT_SUMMARY] — never put the tag or "
-    "summary inside your reasoning/thinking block; the visible message must "
-    "contain the full summary text\n"
-    "3. Write a self-contained summary of the ENTIRE conversation above\n"
-    "4. Include: task, progress, key decisions with rationale, file paths and line numbers, "
-    "current state, failed approaches, next steps\n"
-    "5. This summary becomes your ENTIRE memory — omit nothing critical\n\n"
-    "OUTPUT ONLY THE SUMMARY AS YOUR REPLY. DO NOT CONTINUE WORKING. COMPLY NOW."
-)
+def _summary_budget_chars(basis_tokens: int = 0) -> int:
+    """Summary budget in characters for this compaction (0 = unlimited).
+
+    basis_tokens is the context size at request time; the budget is a
+    percentage of it (see Config.compact_summary_budget_tokens)."""
+    try:
+        return Config.compact_summary_max_chars(basis_tokens)
+    except Exception:
+        return 0
+
+
+def _budget_line(basis_tokens: int = 0) -> str:
+    """Instruction line stating the hard size limit of the summary."""
+    limit = _summary_budget_chars(basis_tokens)
+    if limit <= 0:
+        return ""
+    tokens = Config.compact_summary_budget_tokens(basis_tokens)
+    return (
+        f"6. HARD LIMIT: at most ~{tokens} tokens ({limit} characters). Ceiling, "
+        "not a target - stop when the facts are covered. Anything longer is "
+        "truncated. Terse bullets, paths and line numbers only "
+        "- no code blocks, no transcripts, no restating of system/developer rules "
+        "(they are already in context). Detail that must outlive this summary "
+        "belongs in memory or in a file on disk - reference the path here instead "
+        "of inlining the content\n"
+    )
+
+
+def _instruction_body(basis_tokens: int = 0) -> str:
+    """Compaction demand body carrying the summary size limit."""
+    return (
+        "Your next message must BE the compaction summary:\n"
+        "1. Do NOT call any tools\n"
+        "2. Begin your VISIBLE reply with [COMPACT_SUMMARY] — never put the tag or "
+        "summary inside your reasoning/thinking block; the visible message must "
+        "contain the full summary text\n"
+        "3. Write a self-contained summary of the ENTIRE conversation above\n"
+        "4. Include: task, progress, key decisions with rationale, file paths and line numbers, "
+        "current state, failed approaches, next steps\n"
+        "5. This summary becomes your ENTIRE memory — omit nothing critical\n"
+        + _budget_line(basis_tokens)
+        + "\nOUTPUT ONLY THE SUMMARY AS YOUR REPLY. DO NOT CONTINUE WORKING. COMPLY NOW."
+    )
+
 
 FORCE_COMPACT_INSTRUCTION = (
     "EMERGENCY: context is almost full. YOU MUST COMPACT NOW.\n\n"
-    + _INSTRUCTION_BODY
+    + _instruction_body()
 )
 
 
-def _force_compact_instruction(remind_count: int) -> str:
+def _force_compact_instruction(remind_count: int, basis_tokens: int = 0) -> str:
     """Escalating demand: every ignored reminder comes back louder."""
     if remind_count <= 1:
-        return FORCE_COMPACT_INSTRUCTION
+        return (
+            "EMERGENCY: context is almost full. YOU MUST COMPACT NOW.\n\n"
+            + _instruction_body(basis_tokens)
+        )
     return (
         f"EMERGENCY — DEMAND #{remind_count}: you did NOT comply. "
-        "YOU MUST COMPACT NOW. This is not optional.\n\n" + _INSTRUCTION_BODY
+        "YOU MUST COMPACT NOW. This is not optional.\n\n"
+        + _instruction_body(basis_tokens)
     )
 
 
 NUDGE_MARKER = "[NUDGE:COMPACTION]"
 
 
-def _autofire_instruction(remind_count: int) -> str:
+def _autofire_instruction(remind_count: int, basis_tokens: int = 0) -> str:
     """Immediate-turn variant: same demand, carried as a next_prompt.
 
     The trailing marker keeps the message recognisable as a plugin-injected
     compaction request (recent-window exclusion + clear_nudges)."""
-    return _force_compact_instruction(remind_count) + "\n\n" + NUDGE_MARKER
+    return (
+        _force_compact_instruction(remind_count, basis_tokens)
+        + "\n\n"
+        + NUDGE_MARKER
+    )
 
 
 # Manual route (/ccr): same demand, but sourced from the user, not the threshold.
-USER_COMPACT_INSTRUCTION = (
-    "COMPACT NOW — direct user command. This is not optional.\n\n"
-    + _INSTRUCTION_BODY
-)
+def _user_compact_instruction(basis_tokens: int = 0) -> str:
+    return (
+        "COMPACT NOW — direct user command. This is not optional.\n\n"
+        + _instruction_body(basis_tokens)
+    )
+
+
+USER_COMPACT_INSTRUCTION = _user_compact_instruction()
+
+
+def _cap_summary(text: str, basis_tokens: int = 0) -> str:
+    """Enforce the summary budget on a generated summary.
+
+    The prompt asks the model to stay under the limit, this guarantees it:
+    truncation happens on a line boundary (fallback: word boundary) and the cut
+    is marked, so the next compaction knows content was dropped."""
+    limit = _summary_budget_chars(basis_tokens)
+    if limit <= 0 or len(text) <= limit:
+        return text
+    cut = text.rfind("\n", 0, limit)
+    if cut < limit // 2:
+        cut = text.rfind(" ", 0, limit)
+    if cut <= 0:
+        cut = limit
+    return text[:cut].rstrip() + f"\n\n[summary truncated at {limit} chars]"
+
+
+def _basis_tokens(app, messages=None) -> int:
+    """Live context size in tokens — the basis of the proportional summary cap.
+
+    Prefers the size the provider last reported; falls back to estimating the
+    current history. 0 means unknown (the fixed ceiling is used instead)."""
+    try:
+        current = getattr(app.stats, "current_prompt_size", 0) or 0
+    except Exception:
+        current = 0
+    if current > 0:
+        return int(current)
+    if messages is None:
+        try:
+            messages = app.message_history.get_messages()
+        except Exception:
+            return 0
+    try:
+        from aicoder.core.token_estimator import message_tokens
+        return sum(message_tokens(m) for m in messages)
+    except Exception:
+        return 0
 
 
 # Regex to find [COMPACT_SUMMARY] at line start. Strict: leading whitespace
@@ -233,6 +324,7 @@ def _finish_compaction(app, state):
 def _compact(messages, app, state, keep_percent=0, from_reasoning=False):
     """Replace history with [system, summary, ...recent], reset state."""
     system_msg = messages[0] if messages[0].get("role") == "system" else None
+    basis = _basis_tokens(app, messages)
     # If there's already a [SUMMARY] user message, keep it as-is
     last = messages[-1]
     summary_content = _content_str(last.get("content", ""))
@@ -244,6 +336,7 @@ def _compact(messages, app, state, keep_percent=0, from_reasoning=False):
         summary_content = SUMMARY_TAG + summary_content[m.end(1):]
     else:
         summary_content = f"{SUMMARY_TAG} {summary_content}"
+    summary_content = _cap_summary(summary_content, basis)
     summary_msg = {"role": "user", "content": summary_content}
     recent = []
     if keep_percent > 0 and len(messages) > 2:
@@ -273,6 +366,7 @@ def _compact_keep_assistant(
 ):
     """Compact old messages but keep the assistant message (with tool_calls) intact."""
     messages = app.message_history.get_messages()
+    basis = _basis_tokens(app, messages)
     system_msg = (
         messages[0] if messages and messages[0].get("role") == "system" else None
     )
@@ -298,7 +392,9 @@ def _compact_keep_assistant(
     raw = _strip_before_tag(raw)
     m = _RE_COMPACT_TAG_LEADING.match(raw)
     if m:
-        normalized["content"] = SUMMARY_TAG + raw[m.end(1):]
+        normalized["content"] = _cap_summary(SUMMARY_TAG + raw[m.end(1):], basis)
+    else:
+        normalized["content"] = _cap_summary(raw, basis)
     new_msgs = prefix + recent + [normalized]
     before = len(messages)
     app.message_history.set_messages(new_msgs)
@@ -372,7 +468,9 @@ def create_plugin(ctx):
         state["remind_count"] += 1
         state["cont_prompt"] = False  # new compaction cycle — reset loop guard
         state["auto_active"] = True
-        app.set_next_prompt(_autofire_instruction(state["remind_count"]))
+        app.set_next_prompt(
+            _autofire_instruction(state["remind_count"], _basis_tokens(app))
+        )
         if os.environ.get("CACHE_COMPACT_DEBUG"):
             c = Config.colors
             LogUtils.print(
@@ -477,7 +575,9 @@ def create_plugin(ctx):
             state["remind_count"] += 1
             add_nudge(
                 app, "COMPACTION",
-                _force_compact_instruction(state["remind_count"]),
+                _force_compact_instruction(
+                    state["remind_count"], _basis_tokens(app)
+                ),
                 user_voice=True,
             )
             state["cont_prompt"] = False  # new compaction cycle — reset loop guard
@@ -502,7 +602,9 @@ def create_plugin(ctx):
         pct = (current / max_size * 100) if max_size else 0
         # One request only: drop any pending (threshold-injected) reminder first.
         clear_nudges(app, "COMPACTION")
-        add_nudge(app, "COMPACTION", USER_COMPACT_INSTRUCTION)
+        add_nudge(
+            app, "COMPACTION", _user_compact_instruction(_basis_tokens(app))
+        )
         # A summary asked for right after a fulfilled compaction would otherwise
         # be refused as re-compaction junk — the guard is the caller's intent now.
         state["cont_prompt"] = False
