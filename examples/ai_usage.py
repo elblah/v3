@@ -35,6 +35,7 @@ Cache behavior:
 
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from itertools import chain
 import json
 try:
     import orjson
@@ -275,34 +276,40 @@ def get_time_range(period: str) -> tuple[datetime, datetime]:
         return (now - delta, now) if delta else (None, None)
 
 
-def _parse_line(line: str, start: datetime | None, end: datetime | None) -> dict | None:
-    """Parse a single JSONL stats.log line."""
+def _parse_line(line: str, start: datetime | None, end: datetime | None):
+    """Parse a single JSONL stats.log line.
+
+    Returns (dt, entry) where entry is None when the line is filtered out or
+    falls outside the range; returns None when the line is not a parsable
+    stats entry at all. dt (tz-shifted timestamp) is returned so the reverse
+    reader can stop at the first entry older than the range.
+    """
     if not line or not line.startswith("{"):
         return None
 
     try:
         entry = json_loads(line)
+        ts = entry["ts"].replace("_", "T")
+        dt = datetime.fromisoformat(ts)
+        # Log timestamps are UTC; convert to local time for comparison
+        dt = dt + _get_tz_offset()
         # Filter by tag if FILTER_TAG env var is set
         if FILTER_TAG is not None:
             entry_tag = entry.get("tag")
             if FILTER_TAG == "":
                 # Match entries with no tag or empty tag
                 if entry_tag:
-                    return None
+                    return (dt, None)
             elif entry_tag != FILTER_TAG:
-                return None
+                return (dt, None)
         # Filter by URL substring if FILTER_URL env var is set
         if FILTER_URL is not None and FILTER_URL not in entry.get("url", ""):
-            return None
+            return (dt, None)
         # Filter by model name substring if FILTER_MODEL env var is set
         if FILTER_MODEL is not None and FILTER_MODEL not in entry.get("model", ""):
-            return None
-        ts = entry["ts"].replace("_", "T")
-        dt = datetime.fromisoformat(ts)
-        # Log timestamps are UTC; convert to local time for comparison
-        dt = dt + _get_tz_offset()
+            return (dt, None)
         if start and (dt < start or dt > end):
-            return None
+            return (dt, None)
         provider = entry.get("api_provider", "openai")
         usage = entry.get("usage", {})
         parsed = parse_usage(usage, provider)
@@ -317,7 +324,7 @@ def _parse_line(line: str, start: datetime | None, end: datetime | None) -> dict
         if isinstance(raw_cost, dict):
             hc = float(raw_cost.get("hypercredits") or 0.0)
             raw_cost = raw_cost.get("usd") or 0.0
-        return {
+        return (dt, {
             "ts": entry["ts"],
             "url": entry.get("url", ""),
             "model": entry.get("model", ""),
@@ -331,45 +338,72 @@ def _parse_line(line: str, start: datetime | None, end: datetime | None) -> dict
             "cost": float(raw_cost),
             "hc": hc,
             "est": float(entry.get("cost_estimate") or 0.0),
-        }
+        })
     except (json.JSONDecodeError, KeyError, ValueError):
         return None
 
 
-def parse_stats(filepath: Path, start: datetime | None, end: datetime | None) -> List[Dict]:
-    """Parse a stats.log file, return entries within time range.
+def _iter_lines_reverse(filepath: Path, chunk_size: int = 1 << 20):
+    """Yield a file's lines bottom-up, reading only one chunk at a time.
 
-    Reads bottom-up and stops at first entry before start (the log is
-    time-sorted ascending, so newer entries are at the tail). Set FULL=1
-    to read the entire file (all entries, no early exit).
+    Avoids read_text().splitlines(), which holds the whole log (plus a copy of
+    every line) in memory — the reason this script used to peak at hundreds of
+    MB on a multi-tens-of-MB stats log.
     """
-    lines = filepath.read_text().splitlines()
+    with open(filepath, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        tail = b""
+        while pos > 0:
+            step = min(chunk_size, pos)
+            pos -= step
+            f.seek(pos)
+            block = f.read(step) + tail
+            parts = block.split(b"\n")
+            tail = parts.pop(0)  # partial line, completed by the next chunk
+            for raw in reversed(parts):
+                yield raw.decode("utf-8", "replace")
+        if tail:
+            yield tail.decode("utf-8", "replace")
+
+
+def iter_stats(filepath: Path, start: datetime | None, end: datetime | None):
+    """Yield stats entries from a stats.log within the time range.
+
+    Streams the file instead of loading it whole, so peak memory stays
+    independent of the log size. In reverse mode it reads bottom-up and stops
+    at the first entry before start (the log is time-sorted ascending, so
+    newer entries are at the tail), yielding newest first — callers that need
+    ascending order reverse the (small) list they collect. Set FULL=1 to read
+    the entire file ascending (all entries, no early exit).
+    """
     reverse = start is not None and not os.environ.get("FULL")
 
     if reverse:
-        entries = []
-        for line in reversed(lines):
-            # Quick ts check via json_loads (C) — break when past range
-            try:
-                data = json_loads(line)
-                ts = data.get("ts", "").replace("_", "T")
-                dt = datetime.fromisoformat(ts) + _get_tz_offset()
-                if dt < start:
-                    break
-            except (KeyError, ValueError, json.JSONDecodeError):
-                pass
-            entry = _parse_line(line, start, end)
+        for line in _iter_lines_reverse(filepath):
+            parsed = _parse_line(line, start, end)
+            if parsed is None:
+                continue
+            dt, entry = parsed
+            if dt < start:
+                break
             if entry:
-                entries.append(entry)
-        entries.reverse()
-        return entries
+                yield entry
+        return
 
-    entries = []
-    for line in lines:
-        entry = _parse_line(line, start, end)
-        if entry:
-            entries.append(entry)
-    return entries
+    with open(filepath, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            parsed = _parse_line(line.rstrip("\n"), start, end)
+            if not parsed:
+                continue
+            entry = parsed[1]
+            if entry:
+                yield entry
+
+
+def parse_stats(filepath: Path, start: datetime | None, end: datetime | None) -> List[Dict]:
+    """Parse a stats.log file, return entries within time range (buffered)."""
+    return list(iter_stats(filepath, start, end))
 
 
 def parse_central_stats(filepath: Path, start: datetime | None, end: datetime | None) -> List[Dict]:
@@ -565,6 +599,8 @@ def main():
     # STATS_FILE=<path> uses exactly that file (or <dir>/.aicoder/stats.log),
     # bypassing the cache, the cwd filter and the central log.
     stats_file_env = (os.environ.get("STATS_FILE") or "").strip()
+    # Entries are streamed, not buffered: only the aggregation state stays in
+    # memory (the stats log itself can be tens of MB).
     if stats_file_env:
         target = Path(stats_file_env).expanduser()
         if target.is_dir():
@@ -572,26 +608,34 @@ def main():
         if not target.exists():
             print(f"STATS_FILE not found: {target}")
             sys.exit(0)
-        entries = parse_stats(target, start, end)
-        if not entries:
-            print(f"No requests found for: {label}")
-            sys.exit(0)
+        entries = iter_stats(target, start, end)
+        _empty_msg = f"No requests found for: {label}"
     elif os.environ.get("LOCAL"):
         files = find_stats_files()
         if not files:
             print("No .aicoder/stats.log files found.")
             sys.exit(0)
-        entries = [e for f in files for e in parse_stats(f, start, end)]
-        if not entries:
-            print(f"No requests found for: {label}")
-            sys.exit(0)
+        entries = chain.from_iterable(iter_stats(f, start, end) for f in files)
+        _empty_msg = f"No requests found for: {label}"
     else:
         central_path = Path.home() / ".aicoder" / "central_stats.log"
         print(f"Using central log: {central_path}")
-        entries = parse_central_stats(central_path, start, end)
-        if not entries:
-            print(f"No requests found in central log for: {label}")
-            sys.exit(0)
+        if not central_path.exists():
+            entries = iter(())
+        else:
+            entries = iter_stats(central_path, start, end)
+        _empty_msg = f"No requests found in central log for: {label}"
+
+    # Peek so an empty range still exits cleanly without buffering everything
+    first = next(entries, None)
+    if first is None:
+        print(_empty_msg)
+        sys.exit(0)
+    entries = chain((first,), entries)
+    if env_flag("SESSION_DELTA"):
+        entries = list(entries)  # per-session growth needs a second pass
+        if start is not None and not os.environ.get("FULL"):
+            entries.reverse()  # reverse mode yields newest first
 
     # Aggregate: url -> model -> stats ("rc" = real-cost subset, "ec" = est-only
     # subset; used by the BUDGET projection so priceless entries can't dilute it)
