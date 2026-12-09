@@ -40,14 +40,19 @@ That's it! The loop will run forever until:
 ```
 
 **Options:**
-- `--max-iterations N` - Stop after N iterations (default: unlimited)
+- `--max-iterations N` - Stop after N iterations (default: 10)
 - `--max N` - Short alias for `--max-iterations` (also accepts `--max=N`)
-- `--completion-promise "TEXT"` - Completion phrase (default: IMPLEMENTATION_FINISHED)
+- `--forever` - Unlimited iterations, still stops on the completion promise
+- `--endless` - Unlimited iterations AND ignores the promise: only `/ralph-cancel` stops it
+- `--continuous` - Ignore the completion promise, stop at `--max-iterations`
+- `--completion-promise "TEXT"` - Completion phrase (default: DONE)
+- `--reset-context` (`--forget`, `--fresh`) - Clear conversation each iteration
 
 **Examples:**
 ```bash
 /ralph "Fix the auth bug" --max-iterations 20
 /ralph "Fix the auth bug" --max 20
+/ralph "Grind on the backlog" --endless
 /ralph "Refactor code" --completion-promise "DONE"
 /ralph "Create tests" --completion-promise "ALL_TESTS_PASSING"
 ```

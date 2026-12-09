@@ -127,7 +127,7 @@ class RalphCommand:
 Ralph Plugin - Self-referential AI loops
 
 Usage:
-  /ralph "prompt" [--max-iterations N|--max N] [--forever] [--continuous] [--completion-promise "TEXT"] [--reset-context|--forget|--fresh]
+  /ralph "prompt" [--max-iterations N|--max N] [--forever|--endless] [--continuous] [--completion-promise "TEXT"] [--reset-context|--forget|--fresh]
 
 Commands:
   /ralph <prompt>           Start Ralph loop with prompt
@@ -139,6 +139,7 @@ Options:
   --max-iterations N        Stop after N iterations (default: 10)
   --max N                   Alias for --max-iterations (also --max=N)
   --forever                 Run forever (equivalent to --max-iterations 0)
+  --endless                 Run forever AND ignore the promise: only /ralph-cancel stops it
   --continuous              Loop until max iterations, ignore completion promise
   --completion-promise TEXT Phrase that signals completion (default: DONE)
   --reset-context           Reset context each iteration (fresh start each time)
@@ -160,14 +161,16 @@ With --reset-context:
 
 Completion:
   To stop the loop, the AI must output: <promise>TEXT</promise>
-  Default: <promise>IMPLEMENTATION_FINISHED</promise>
-  (Use --continuous to ignore the promise and loop until max iterations)
+  Default: <promise>DONE</promise>
+  --continuous ignores the promise and loops until max iterations
+  --endless ignores the promise and has no max: only /ralph-cancel ends the loop
 
 Examples:
   /ralph "Build a REST API for todos"
   /ralph "Fix the auth bug" --max-iterations 20
   /ralph "Fix the auth bug" --max 20
   /ralph "Refactor code" --forever
+  /ralph "Grind on the backlog" --endless
   /ralph "Improve test coverage" --continuous --max-iterations 20
   /ralph "Analyze this codebase" --reset-context
   /ralph "Start fresh each iteration" --forget
@@ -222,7 +225,9 @@ Examples:
         LogUtils.info("Each iteration sees previous work in files and git history.")
         if args["reset_context"]:
             LogUtils.dim("  (context cleared each iteration - fresh start)")
-        if args["continuous"]:
+        if args["continuous"] and args["max_iterations"] == 0:
+            LogUtils.warn("  (ignores <promise> and has no max - only /ralph-cancel stops it)")
+        elif args["continuous"]:
             LogUtils.warn("  (ignores <promise> - loops until max iterations)")
         else:
             LogUtils.warn(f"To stop: output <{{promise}}>{promise_str}</{{promise}}>")
@@ -247,6 +252,22 @@ Examples:
     def _build_prompt_with_instructions(self, base_prompt: str) -> str:
         """Build prompt with completion promise instructions for AI"""
         promise = RalphService._completion_promise
+
+        if RalphService.is_continuous():
+            instructions = f"""
+---
+
+CRITICAL INSTRUCTIONS:
+
+This task runs in a self-referential loop: after you finish, the same task is fed back to you. If you already worked on it in a previous iteration, review what you did before continuing.
+
+The loop has no completion signal: it ends only when the user cancels it. So do NOT stop early and do NOT wait for confirmation - on every iteration pick the next most valuable unfinished piece of work and do it.
+
+The user guidance set at the start of the loop process:
+
+{base_prompt}
+"""
+            return instructions
 
         instructions = f"""
 ---
@@ -357,6 +378,11 @@ This is the user guidance set at the start of the loop process:
                     LogUtils.error(f"Invalid {flag_name} value: {value}")
             elif part == "--forever":
                 result["max_iterations"] = 0
+                i += 1
+            elif part == "--endless":
+                # Unlimited iterations and no stop condition: only /ralph-cancel ends it
+                result["max_iterations"] = 0
+                result["continuous"] = True
                 i += 1
             elif part == "--continuous":
                 result["continuous"] = True
