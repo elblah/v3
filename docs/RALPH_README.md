@@ -63,6 +63,20 @@ That's it! The loop will run forever until:
 /ralph-cancel
 ```
 
+### Progress in the Context Bar
+
+While a loop is active the context bar shows its progress:
+
+```
+ralph:3/10     normal iteration, 10 total
+ralph:10/10    yellow: last iteration, the loop stops after it
+ralph:7/∞      unlimited (--forever / --endless)
+```
+
+In `--continuous` / `--endless` mode the counter is cyan: the completion
+promise is ignored, so only `/ralph-cancel` ends the loop. The counter
+disappears when the loop stops.
+
 ## Completion Detection
 
 To stop the loop, the AI must output:

@@ -401,6 +401,31 @@ This is the user guidance set at the start of the loop process:
         result["prompt"] = " ".join(prompt_parts)
         return result
 
+    def on_context_bar(self) -> Optional[str]:
+        """Context bar suffix with loop progress, e.g. "ralph:3/10".
+
+        Returns None while no loop is running so the bar stays untouched.
+        Unlimited loops (--forever/--endless) render as "ralph:7/∞".
+        """
+        if not RalphService.is_active():
+            return None
+
+        iteration = RalphService.get_iteration()
+        max_iterations = RalphService._max_iterations
+        limit = str(max_iterations) if max_iterations > 0 else "∞"
+
+        # Cyan: the loop ignores the completion promise, only /ralph-cancel ends it.
+        # Yellow: this is the last iteration before the max is reached.
+        if RalphService.is_continuous():
+            color = Config.colors["cyan"]
+        elif max_iterations > 0 and iteration >= max_iterations:
+            color = Config.colors["yellow"]
+        else:
+            color = ""
+
+        reset = Config.colors["reset"] if color else ""
+        return f"ralph:{color}{iteration}/{limit}{reset}"
+
     def handle_ralph_trigger(self, has_tool_calls: bool) -> Optional[str]:
         """Hook called after AI processing - trigger next Ralph iteration"""
         if not RalphService.is_active():
@@ -483,6 +508,9 @@ def create_plugin(ctx):
 
     # Register hook for auto-loop trigger
     ctx.register_hook("after_ai_processing", cmd.handle_ralph_trigger)
+
+    # Register hook for loop progress in the context bar
+    ctx.register_hook("on_context_bar", cmd.on_context_bar)
 
     if Config.debug():
         LogUtils.print("[+] Ralph plugin loaded")

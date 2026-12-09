@@ -1,5 +1,7 @@
 """Tests for the Ralph plugin loop flags (--endless, --forever, --continuous)."""
 
+import re
+
 from aicoder.plugins.ralph import RalphCommand, RalphService
 
 
@@ -47,3 +49,33 @@ def test_normal_prompt_mentions_promise():
         assert "<promise>DONE</promise>" in text
     finally:
         RalphService.stop_loop()
+
+
+def test_context_bar_suffix_absent_when_inactive():
+    RalphService.stop_loop()
+    assert _cmd().on_context_bar() is None
+
+
+def test_context_bar_suffix_shows_progress():
+    RalphService.start_loop(prompt="task", continuous=False, max_iterations=10)
+    try:
+        assert "ralph:1/10" in _cmd().on_context_bar()
+        RalphService.increment_iteration()
+        assert "ralph:2/10" in _cmd().on_context_bar()
+    finally:
+        RalphService.stop_loop()
+
+
+def test_context_bar_suffix_unlimited():
+    RalphService.start_loop(prompt="task", continuous=True, max_iterations=0)
+    try:
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", _cmd().on_context_bar())
+        assert plain == "ralph:1/∞"
+    finally:
+        RalphService.stop_loop()
+
+
+def test_context_bar_suffix_disappears_after_stop():
+    RalphService.start_loop(prompt="task", continuous=False, max_iterations=3)
+    RalphService.stop_loop()
+    assert _cmd().on_context_bar() is None
