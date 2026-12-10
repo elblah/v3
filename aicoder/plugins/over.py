@@ -8,7 +8,8 @@ auto-continue ("like radio: no OVER means transmission dropped, keep listening")
 
 When enabled, appends a system-reminder to every user message telling the AI
 to end with [OVER]. After AI responds, checks for [OVER]. If missing (cut-off),
-auto-retries with "continue" prompt (like empty_retry pattern).
+auto-retries with a short escalating nudge (see OVER_NUDGES); after the last
+phase the tag is treated as absent and the response is accepted.
 
 Usage:
   /over on      Enable [OVER] protocol
@@ -25,7 +26,6 @@ from aicoder.core.config import Config
 
 
 OVER_TAG = "[OVER]"
-OVER_MAX_NUDGES = int(os.environ.get("OVER_MAX_NUDGES", "3"))
 
 
 def _content_str(content) -> str:
@@ -87,23 +87,52 @@ CONTINUE_PROMPT_CASES = (
 )
 CONTINUE_PROMPT = CONTINUE_PROMPT_PREFIX + CONTINUE_PROMPT_CASES
 
+# Every auto-nudge starts with this phrase. Two jobs:
+#   1) on_user_prompt recognises its own injected prompt: no OVER_INSTRUCTION
+#      appended (that would put two tag lectures in one message) and no retry
+#      counter reset.
+#   2) the model reads it as the same complaint coming back, louder.
+NUDGE_OPENER = "You stopped without [OVER]"
+
+# Escalation ladder, in the user's voice: short, spoken, imperative. Phase 1
+# is the original detailed prompt (kept as-is); later phases get blunter and
+# shorter on purpose. The last entry repeats for every further miss.
+# Counts CONSECUTIVE misses only: any progress (tool round), a real user
+# prompt or a tagged reply resets to P1.
+OVER_NUDGES = [
+    CONTINUE_PROMPT,  # P1 - detailed, explains the protocol once
+    # P2 - plain restatement, offers only the two real outcomes
+    NUDGE_OPENER + ". If you are still working, call a tool and keep going. "
+    "If you are done, your last line must be [OVER].",
+    # P3 - binary framing, names and rejects the "restate/summarize" escape
+    NUDGE_OPENER + " again. Two outcomes only: (a) work remains -> call a "
+    "tool NOW, (b) work is done -> last line is [OVER]. A summary or a plan "
+    "is neither of those.",
+    # P4 - prohibitions, no room for prose
+    NUDGE_OPENER + ". Do not explain. Do not summarize. Call a tool, or end "
+    "the message with [OVER].",
+    # P5 - caps, repeats forever after this
+    NUDGE_OPENER + ". JUST SAY [OVER] IF YOU FINISHED. OTHERWISE KEEP "
+    "WORKING - CALL A TOOL AND DO SOMETHING. DO NOT SUMMARIZE. DO NOT "
+    "EXPLAIN.",
+]
+
+OVER_MAX_NUDGES = int(os.environ.get("OVER_MAX_NUDGES", str(len(OVER_NUDGES))))
+
 
 def _continue_prompt(retry_count: int) -> str:
-    """User-voice retry demand, escalating on repeat non-compliance.
+    """Pick the nudge for this retry from the escalation ladder.
 
-    Reminder-voice nudges are ignored by some models (see cache_compact);
-    plain user text with an escalating DEMAND head is the voice that gets
-    obeyed. Escalation sits after the fixed prefix so the on_user_prompt
-    retry-reset guard (startswith on the prefix) keeps matching every variant.
+    `retry_count` counts consecutive misses since the last progress, so the
+    ladder (and the give-up cap) never accumulate across a productive turn.
+    Index = retry_count - 1, clamped: the last phase repeats for every further
+    miss. Repetition of a short demand reads as insistence (that is what makes
+    a human-typed "just say [OVER]" work); re-sending a paragraph reads as
+    noise and the model starts answering the paragraph instead of the task.
+    Extend the ladder by appending entries — order is the only contract.
     """
-    if retry_count <= 1:
-        return CONTINUE_PROMPT
-    demand = (
-        f"\n\n(Reminder #{retry_count}: still no [OVER]. Either you were not "
-        "done — then keep working — or you were done and forgot the STOP "
-        "signal — then your reply must contain [OVER].)"
-    )
-    return CONTINUE_PROMPT_PREFIX + demand + CONTINUE_PROMPT_CASES
+    idx = min(max(retry_count, 1), len(OVER_NUDGES)) - 1
+    return OVER_NUDGES[idx]
 
 
 class OverService:
@@ -203,9 +232,12 @@ class OverCommand:
         # Don't append to commands
         if user_input.strip().startswith("/"):
             return None
-        # Reset nudge cap on real user prompts; own injected retry must not reset it
-        if not user_input.startswith(CONTINUE_PROMPT_PREFIX):
-            OverService.reset_retry()
+        # Our own nudge: it already talks about [OVER], so appending the
+        # generic instruction only adds noise, and it must not reset the
+        # escalation counter (that would restart the ladder at P1 forever).
+        if user_input.startswith(NUDGE_OPENER):
+            return user_input
+        OverService.reset_retry()
         return user_input + OVER_INSTRUCTION
 
     def on_system_prompt_append(self) -> str:
@@ -238,8 +270,14 @@ class OverCommand:
         if self.app.has_next_prompt():
             return None
 
-        # Tool calls in progress = not done yet, don't check
+        # Tool calls in progress = not done yet, don't check. It also counts
+        # as progress: the ladder measures CONSECUTIVE misses, so a round in
+        # which the AI demonstrably kept working resets it — otherwise the
+        # count accumulates across a long working turn and one rare miss ends
+        # up escalated to the shouting phase.
         if has_tool_calls:
+            OverService.reset_retry()
+            OverService.forget()
             return None
 
         # Preferred source: the reply captured at add time. History can have
@@ -292,9 +330,10 @@ class OverCommand:
         # truncation ('length'). Only logged on a missing tag: a present tag
         # means the model chose to end, so its stop reason says nothing new.
         finish_reason = getattr(self.app, "last_finish_reason", "") or "unknown"
+        phase = min(count, len(OVER_NUDGES))
         LogUtils.warn(
-            f"[over] Response missing [OVER] tag (retry #{count}) "
-            f"finish_reason={finish_reason}"
+            f"[over] Response missing [OVER] tag (retry #{count}/"
+            f"{OVER_MAX_NUDGES}, phase P{phase}) finish_reason={finish_reason}"
         )
         return _continue_prompt(count)
 

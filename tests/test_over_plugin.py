@@ -64,12 +64,12 @@ def _fire(ctx, name, *args):
     return [r for r in results if r]
 
 
-def _turn(ctx, text):
+def _turn(ctx, text, tool_calls=False):
     """Simulate one assistant round: add message, then post-processing."""
     message = {"role": "assistant", "content": text}
     ctx.app.message_history.messages.append(message)
     _fire(ctx, "after_assistant_message_added", message)
-    return _fire(ctx, "after_ai_processing", False), message
+    return _fire(ctx, "after_ai_processing", tool_calls), message
 
 
 def test_tag_present_accepts_and_strips():
@@ -90,6 +90,7 @@ def test_missing_tag_triggers_retry():
 
 def test_gives_up_after_max_nudges():
     ctx = _setup()
+    original = over_mod.OVER_MAX_NUDGES
     over_mod.OVER_MAX_NUDGES = 1
     try:
         first, _ = _turn(ctx, "still no tag")
@@ -97,7 +98,78 @@ def test_gives_up_after_max_nudges():
         second, _ = _turn(ctx, "still no tag")
         assert second == []  # gave up, accepts the response
     finally:
-        over_mod.OVER_MAX_NUDGES = 3
+        over_mod.OVER_MAX_NUDGES = original
+
+
+def test_nudge_ladder_escalates_and_repeats_last_phase():
+    ctx = _setup()
+    seen = []
+    for _ in range(len(over_mod.OVER_NUDGES)):
+        results, _ = _turn(ctx, "no tag")
+        assert len(results) == 1
+        seen.append(results[0])
+
+    # each phase is delivered in order and differs from the previous one
+    for idx in range(len(over_mod.OVER_NUDGES)):
+        assert seen[idx] == over_mod.OVER_NUDGES[idx]
+        if idx:
+            assert seen[idx] != seen[idx - 1]
+    # past the end (when the cap is raised) the final phase repeats verbatim
+    assert over_mod._continue_prompt(len(over_mod.OVER_NUDGES) + 5) == (
+        over_mod.OVER_NUDGES[-1]
+    )
+
+
+def test_every_nudge_shares_the_recognisable_opener():
+    for nudge in over_mod.OVER_NUDGES:
+        assert nudge.startswith(over_mod.NUDGE_OPENER)
+
+
+def test_own_nudge_is_not_re_instrumented_and_keeps_counter():
+    ctx = _setup()
+    _turn(ctx, "no tag")
+    assert over_mod.OverService.get_retry_count() == 1
+
+    nudge = over_mod.OVER_NUDGES[0]
+    out = _fire(ctx, "after_user_prompt", nudge)
+    assert out == [nudge]  # no OVER_INSTRUCTION appended
+    # counter not reset -> next response goes to phase 2
+    results, _ = _turn(ctx, "no tag")
+    assert results[0] == over_mod.OVER_NUDGES[1]
+
+
+def test_progress_resets_the_ladder():
+    """A tool round between two misses restarts the ladder at P1."""
+    ctx = _setup()
+    results, _ = _turn(ctx, "no tag")
+    assert results[0] == over_mod.OVER_NUDGES[0]
+    assert over_mod.OverService.get_retry_count() == 1
+
+    # AI demonstrably continued: tool calls in progress
+    results, _ = _turn(ctx, "running the build", tool_calls=True)
+    assert results == []
+    assert over_mod.OverService.get_retry_count() == 0
+
+    # next miss must not be treated as a repeat offence
+    results, _ = _turn(ctx, "no tag")
+    assert results[0] == over_mod.OVER_NUDGES[0]
+    assert over_mod.OverService.get_retry_count() == 1
+
+
+def test_real_user_prompt_resets_counter_and_gets_instruction():
+    ctx = _setup()
+    _turn(ctx, "no tag")
+    _turn(ctx, "no tag")
+    assert over_mod.OverService.get_retry_count() == 2
+
+    out = _fire(ctx, "after_user_prompt", "commit please")
+    assert len(out) == 1
+    assert out[0].startswith("commit please")
+    assert "[OVER]" in out[0]
+    assert over_mod.OverService.get_retry_count() == 0
+
+    results, _ = _turn(ctx, "no tag")
+    assert results[0] == over_mod.OVER_NUDGES[0]
 
 
 def test_compaction_rewrite_does_not_fake_cutoff():
