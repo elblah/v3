@@ -43,15 +43,16 @@ def _content_str(content) -> str:
     return ""
 OVER_INSTRUCTION = (
     "\n\n<system-reminder>\n"
-    "RADIO PROTOCOL: End every response with [OVER] — the radio hand-back\n"
-    "signal meaning 'my turn is complete, back to you'.\n"
-    "Emit [OVER] ONLY when your response is genuinely finished.\n"
-    "NEVER emit it while work remains or when announcing you will continue later —\n"
-    "a false [OVER] hides unfinished work from the retry system.\n"
+    "RADIO PROTOCOL: [OVER] is your STOP signal — it means 'I meant to stop,\n"
+    "my turn is intentionally finished, back to you'. Write it as the last line\n"
+    "of every response you end on purpose.\n"
+    "If you stop WITHOUT it, the turn is treated as interrupted (not finished)\n"
+    "and you are pushed to continue — that is the point: silent mid-task stops\n"
+    "are caught.\n"
+    "So: stop intentionally and unambiguously by ending with [OVER], or keep\n"
+    "working. Never emit [OVER] while work remains or when announcing you will\n"
+    "continue later — a false STOP hides unfinished work from the user.\n"
     "Any line, any position — just have [OVER] in the text.\n"
-    "Without [OVER] your turn does not end: the request is automatically\n"
-    "re-sent to you and the user never regains control.\n"
-    "[OVER] is the only way to hand the prompt back to the user.\n"
     "</system-reminder>"
 )
 
@@ -65,15 +66,24 @@ SYSTEM_PROMPT_SECTION = (
     "When the block is absent, no [OVER] is needed — nothing to do.\n"
 )
 CONTINUE_PROMPT_PREFIX = (
-    "Your previous response did not end with [OVER]. [OVER] is how you hand "
-    "the turn back — without it the turn does not end: this request keeps "
-    "coming back to you again and again until you send [OVER]."
+    "You stopped without [OVER], so this turn was treated as interrupted "
+    "rather than finished. [OVER] is the STOP signal: it means 'I meant to "
+    "stop, my turn is over, handing back to you'."
 )
 CONTINUE_PROMPT_CASES = (
-    "\n\nTwo cases: if the stop was unintentional (work or text remains), "
-    "continue exactly where you left off. If the work was actually done and "
-    "the user already has the info, do NOT repeat anything — just send "
-    "[OVER].\n\nSend [OVER] now."
+    "\n\nSo, two honest options:\n"
+    "1. Your stop was INTENTIONAL and the work is done -> write [OVER] on its "
+    "own line as the last line of your reply. That is the STOP signal, the "
+    "turn closes, the user gets the prompt.\n"
+    "2. Your stop was NOT intentional (work or text still remains) -> ignore "
+    "the tag for now, continue exactly where you left off, and only write "
+    "[OVER] when you genuinely stop.\n\n"
+    "Do NOT write [OVER] just to make this prompt go away if you are not "
+    "actually finished — a false STOP hides unfinished work from the user.\n"
+    "Writing 'done', 'complete', 'acknowledged', 'finished' or a summary of "
+    "what you did is NOT a stop signal and does nothing: the system looks "
+    "only for the literal characters [OVER].\n\n"
+    "Continue the work, or send [OVER] to stop."
 )
 CONTINUE_PROMPT = CONTINUE_PROMPT_PREFIX + CONTINUE_PROMPT_CASES
 
@@ -88,7 +98,11 @@ def _continue_prompt(retry_count: int) -> str:
     """
     if retry_count <= 1:
         return CONTINUE_PROMPT
-    demand = f" DEMAND #{retry_count}: you did NOT comply. This is not optional."
+    demand = (
+        f"\n\n(Reminder #{retry_count}: still no [OVER]. Either you were not "
+        "done — then keep working — or you were done and forgot the STOP "
+        "signal — then your reply must contain [OVER].)"
+    )
     return CONTINUE_PROMPT_PREFIX + demand + CONTINUE_PROMPT_CASES
 
 
