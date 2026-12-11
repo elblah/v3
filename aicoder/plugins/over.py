@@ -52,6 +52,12 @@ OVER_INSTRUCTION = (
     "So: stop intentionally and unambiguously by ending with [OVER], or keep\n"
     "working. Never emit [OVER] while work remains or when announcing you will\n"
     "continue later — a false STOP hides unfinished work from the user.\n"
+    "This is the time you have to choose, every turn:\n"
+    "  - more work to do -> keep going, call a tool, do it;\n"
+    "  - finished -> say what is needed (or nothing) and end with [OVER].\n"
+    "Example:\n"
+    "  I've finished the task.\n"
+    "  [OVER]\n"
     "Any line, any position — just have [OVER] in the text.\n"
     "</system-reminder>"
 )
