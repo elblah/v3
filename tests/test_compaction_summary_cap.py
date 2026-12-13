@@ -148,3 +148,27 @@ def test_service_uses_basis(budget):
     prompt = client.last_messages[-1]["content"]
     assert "6500 tokens" in prompt
     assert "26000 characters" in prompt
+
+
+@pytest.mark.parametrize("method", ["force_compact_messages", "force_compact_rounds"])
+def test_forced_compaction_uses_live_proportional_budget(monkeypatch, method):
+    """compact_strategy reaches these paths; they must not use the fallback cap."""
+    monkeypatch.setenv("CACHE_COMPACT_SUMMARY_PERCENT", "10")
+    monkeypatch.setenv("CACHE_COMPACT_SUMMARY_MIN_TOKENS", "4000")
+    monkeypatch.setenv("CACHE_COMPACT_SUMMARY_MAX_TOKENS", "10000")
+    client = _FakeStreamingClient("summary text " * 20)
+    service = CompactionService(client)
+    monkeypatch.setattr(service, "_estimate_tokens", lambda messages: 90768)
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "old request"},
+        {"role": "assistant", "content": "old response"},
+        {"role": "user", "content": "recent request"},
+        {"role": "assistant", "content": "recent response"},
+    ]
+
+    getattr(service, method)(messages, 1)
+
+    prompt = client.last_messages[-1]["content"]
+    assert "9076 tokens" in prompt
+    assert "36304 characters" in prompt

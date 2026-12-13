@@ -163,6 +163,7 @@ class CompactionService:
         if len(filtered_messages) == 0:
             return messages
 
+        self._basis_tokens = self._estimate_tokens(messages)
         summary = self._get_ai_summary(
             [
                 MessageGroup(
@@ -210,6 +211,7 @@ class CompactionService:
         if len(messages_to_compact) == 0:
             return messages
 
+        self._basis_tokens = self._estimate_tokens(messages)
         summary = self._get_ai_summary(
             [
                 MessageGroup(
