@@ -47,8 +47,6 @@ PREFIX = "[guard]"
 MAX_REASON = 60
 FAIL_REPEAT_AFTER = 600.0
 
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-
 CLEAR = "clear"
 HELD = "held"
 FAILED = "failed"
@@ -165,7 +163,7 @@ def _one_line(text: str) -> str:
     """First non-empty line, ANSI stripped, trimmed to MAX_REASON characters."""
     if not text:
         return ""
-    for raw in _ANSI.sub("", text).splitlines():
+    for raw in re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text).splitlines():
         line = " ".join(raw.split())
         if line:
             if len(line) > MAX_REASON:

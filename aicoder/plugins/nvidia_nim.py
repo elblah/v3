@@ -35,7 +35,6 @@ Commands:
 """
 
 import os
-import json
 import sys
 import time
 import threading
@@ -43,6 +42,15 @@ from typing import Dict, List, Optional
 
 from aicoder.core.config import Config
 from aicoder.utils.log import LogUtils
+
+
+def __getattr__(name):
+    """Load JSON only when a provider operation needs it."""
+    if name == "json":
+        module = __import__(name)
+        globals()[name] = module
+        return module
+    raise AttributeError(name)
 
 
 def _nv_log(msg: str, level: str = "warn", **kwargs):

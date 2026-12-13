@@ -36,7 +36,6 @@ import os
 import re
 import shutil
 import time
-from html.parser import HTMLParser
 from typing import Dict, Any, List, Optional, Tuple
 
 from aicoder.core.config import Config
@@ -63,90 +62,95 @@ MAX_HTML_BYTES = 5 * 1024 * 1024  # 5MB
 LINK_SCHEMES = ("http://", "https://")
 
 
-class _HTMLTextExtractor(HTMLParser):
-    """Very small HTML -> plain text renderer (no deps, no layout engine)."""
+def _new_html_text_extractor():
+    from html.parser import HTMLParser
 
-    # Tags that start a new line in the output
-    BLOCK_TAGS = {
-        "address", "article", "aside", "blockquote", "br", "dd", "div", "dl",
-        "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2",
-        "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p",
-        "pre", "section", "table", "tbody", "td", "tfoot", "th", "thead", "title",
-        "tr", "ul",
-    }
-    # Tags whose content is never readable text
-    SKIP_TAGS = {
-        "canvas", "embed", "iframe", "noscript", "object", "script", "style",
-        "svg", "template",
-    }
+    class _HTMLTextExtractor(HTMLParser):
+        """Very small HTML -> plain text renderer (no deps, no layout engine)."""
 
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self._out: List[str] = []
-        self._skip = 0
-        self._links: List[Tuple[Optional[str], int]] = []
+        # Tags that start a new line in the output
+        BLOCK_TAGS = {
+            "address", "article", "aside", "blockquote", "br", "dd", "div", "dl",
+            "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2",
+            "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p",
+            "pre", "section", "table", "tbody", "td", "tfoot", "th", "thead", "title",
+            "tr", "ul",
+        }
+        # Tags whose content is never readable text
+        SKIP_TAGS = {
+            "canvas", "embed", "iframe", "noscript", "object", "script", "style",
+            "svg", "template",
+        }
 
-    def handle_starttag(self, tag, attrs):
-        tag = tag.lower()
-        if tag in self.SKIP_TAGS:
-            self._skip += 1
-            return
-        if self._skip:
-            return
-        if tag == "a":
-            href = (dict(attrs).get("href") or "").strip()
-            self._links.append((href if href.startswith(LINK_SCHEMES) else None, len(self._out)))
-            return
-        if tag == "li":
-            self._out.append("\n- ")
-        elif tag in self.BLOCK_TAGS:
-            self._out.append("\n")
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self._out: List[str] = []
+            self._skip = 0
+            self._links: List[Tuple[Optional[str], int]] = []
 
-    def handle_endtag(self, tag):
-        tag = tag.lower()
-        if tag in self.SKIP_TAGS:
-            self._skip = max(0, self._skip - 1)
-            return
-        if self._skip:
-            return
-        if tag == "a":
-            if self._links:
-                href, _start = self._links.pop()
-                if href:
-                    self._out.append(f" <{href}>")
-            return
-        if tag in self.BLOCK_TAGS:
-            self._out.append("\n")
+        def handle_starttag(self, tag, attrs):
+            tag = tag.lower()
+            if tag in self.SKIP_TAGS:
+                self._skip += 1
+                return
+            if self._skip:
+                return
+            if tag == "a":
+                href = (dict(attrs).get("href") or "").strip()
+                self._links.append((href if href.startswith(LINK_SCHEMES) else None, len(self._out)))
+                return
+            if tag == "li":
+                self._out.append("\n- ")
+            elif tag in self.BLOCK_TAGS:
+                self._out.append("\n")
 
-    def handle_data(self, data):
-        # Collapse runs of whitespace (including newlines) so wrapped source
-        # markup does not leak hard line breaks into the extracted text, but
-        # keep a single separating space where the original had any.
-        if self._skip or not data:
-            return
-        collapsed = " ".join(data.split())
-        if not collapsed:
-            if self._out and not self._out[-1].endswith((" ", "\n")):
-                self._out.append(" ")
-            return
-        if data[0].isspace() and self._out and not self._out[-1].endswith((" ", "\n")):
-            collapsed = " " + collapsed
-        if data[-1].isspace():
-            collapsed += " "
-        self._out.append(collapsed)
+        def handle_endtag(self, tag):
+            tag = tag.lower()
+            if tag in self.SKIP_TAGS:
+                self._skip = max(0, self._skip - 1)
+                return
+            if self._skip:
+                return
+            if tag == "a":
+                if self._links:
+                    href, _start = self._links.pop()
+                    if href:
+                        self._out.append(f" <{href}>")
+                return
+            if tag in self.BLOCK_TAGS:
+                self._out.append("\n")
 
-    def get_text(self) -> str:
-        lines = []
-        for line in "".join(self._out).splitlines():
-            line = " ".join(line.split())
-            if line:
-                lines.append(line)
-        return "\n".join(lines)
+        def handle_data(self, data):
+            # Collapse runs of whitespace (including newlines) so wrapped source
+            # markup does not leak hard line breaks into the extracted text, but
+            # keep a single separating space where the original had any.
+            if self._skip or not data:
+                return
+            collapsed = " ".join(data.split())
+            if not collapsed:
+                if self._out and not self._out[-1].endswith((" ", "\n")):
+                    self._out.append(" ")
+                return
+            if data[0].isspace() and self._out and not self._out[-1].endswith((" ", "\n")):
+                collapsed = " " + collapsed
+            if data[-1].isspace():
+                collapsed += " "
+            self._out.append(collapsed)
 
+        def get_text(self) -> str:
+            lines = []
+            for line in "".join(self._out).splitlines():
+                line = " ".join(line.split())
+                if line:
+                    lines.append(line)
+            return "\n".join(lines)
+
+
+    return _HTMLTextExtractor()
 
 def html_to_text(html: str) -> str:
     """Convert an HTML document to readable plain text (stdlib only)."""
-    parser = _HTMLTextExtractor()
+    parser = _new_html_text_extractor()
     try:
         parser.feed(html)
         parser.close()

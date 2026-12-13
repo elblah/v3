@@ -705,6 +705,37 @@ class TestLoadCommand:
             assert result.should_quit is False
             assert result.run_api_call is False
 
+    def test_missing_load_does_not_trigger_session_cleanup(self, mock_context):
+        """A missing replacement must leave the current autosave untouched."""
+        with patch('aicoder.core.commands.load.file_exists', return_value=False):
+            LoadCommand(mock_context).execute(["missing.json"])
+
+        mock_context.command_handler.plugin_system.call_hooks.assert_not_called()
+
+    def test_invalid_load_does_not_trigger_session_cleanup(self, mock_context):
+        """A malformed replacement must leave the current autosave untouched."""
+        with patch('aicoder.core.commands.load.file_exists', return_value=True):
+            with patch('aicoder.core.commands.load.read_file', return_value={"messages": [None]}):
+                LoadCommand(mock_context).execute(["broken.json"])
+
+        mock_context.command_handler.plugin_system.call_hooks.assert_not_called()
+
+    def test_load_skips_non_object_messages(self, mock_context):
+        """Valid object messages survive alongside malformed JSON entries."""
+        with patch('aicoder.core.commands.load.file_exists', return_value=True):
+            with patch(
+                'aicoder.core.commands.load.read_file',
+                return_value=[{"role": "user", "content": "keep"}, None, 42],
+            ):
+                LoadCommand(mock_context).execute(["session.json"])
+
+        assert mock_context.message_history.get_messages() == [
+            {"role": "user", "content": "keep"}
+        ]
+        mock_context.command_handler.plugin_system.call_hooks.assert_called_once_with(
+            "on_session_change", "load"
+        )
+
     def test_load_execute_json_format(self, mock_context):
         """Test load command with JSON format."""
         test_messages = [{"role": "user", "content": "Hello"}]

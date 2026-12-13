@@ -27,16 +27,9 @@ Controller->controlled: prompt, inject, stop, ping.
 
 import atexit
 import builtins
-import getpass
-import hashlib
-import hmac
 import json
 import os
-import secrets
 import signal
-import socket
-import ssl
-import subprocess
 import threading
 import time
 from collections import deque
@@ -44,6 +37,16 @@ from collections import deque
 from aicoder.core.config import Config
 from aicoder.core.markdown_colorizer import MarkdownColorizer
 from aicoder.utils.log import LogUtils
+
+
+def __getattr__(name):
+    """Defer connection-only modules until remote access is used."""
+    if name in {"getpass", "hashlib", "hmac", "secrets", "socket", "subprocess"}:
+        module = __import__(name)
+        globals()[name] = module
+        return module
+    raise AttributeError(name)
+
 
 DEFAULT_PORT = 8000
 SALT = b"aicoder-remote-v1"
@@ -167,6 +170,8 @@ def _restore_yolo():
 # ---------------------------------------------------------------- server transport
 
 def _server_serve(port, mode):
+    import ssl
+
     if _st.active:
         LogUtils.printc("[Remote] already engaged (/remote off to stop)", color="yellow")
         return
@@ -458,6 +463,8 @@ def _controller_drive(conn):
 # ---------------------------------------------------------------- client transport
 
 def _client_connect(host, port):
+    import ssl
+
     if _st.active:
         LogUtils.printc("[Remote] already engaged (/remote off to stop)", color="red")
         return

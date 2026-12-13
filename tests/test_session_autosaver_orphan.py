@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -125,6 +126,54 @@ class TestLoaderOrphanCleanup(unittest.TestCase):
         self.assertEqual(len(app.message_history.messages), 3)  # system + parent + result
         file_msgs = read_jsonl(self.session_file)
         self.assertEqual(len(file_msgs), 2)
+        plugin["cleanup"]()
+
+    def test_failed_load_does_not_report_success(self):
+        os.environ["SESSION_FILE"] = self.session_file = os.path.join(
+            self._tmpdir, "session.json"
+        )
+        with open(self.session_file, "w") as f:
+            f.write("not json")
+        app, ctx, plugin = self._make_plugin()
+
+        with mock.patch.object(autosaver.LogUtils, "print") as print_mock:
+            ctx.hooks["after_session_initialized"]([])
+
+        messages = [call.args[0] for call in print_mock.call_args_list]
+        self.assertFalse(any("Loaded session" in message for message in messages))
+        plugin["cleanup"]()
+
+    def test_json_root_must_be_a_message_list(self):
+        os.environ["SESSION_FILE"] = self.session_file = os.path.join(
+            self._tmpdir, "session.json"
+        )
+        with open(self.session_file, "w") as f:
+            json.dump({"role": "user", "content": "not a list"}, f)
+        app, ctx, plugin = self._make_plugin()
+
+        with mock.patch.object(autosaver.LogUtils, "print") as print_mock:
+            ctx.hooks["after_session_initialized"]([])
+
+        messages = [call.args[0] for call in print_mock.call_args_list]
+        self.assertFalse(any("Loaded session" in message for message in messages))
+        plugin["cleanup"]()
+
+    def test_json_non_object_messages_are_skipped(self):
+        os.environ["SESSION_FILE"] = self.session_file = os.path.join(
+            self._tmpdir, "session.json"
+        )
+        with open(self.session_file, "w") as f:
+            json.dump([{"role": "user", "content": "keep"}, None, 42], f)
+        app, ctx, plugin = self._make_plugin()
+
+        with mock.patch.object(autosaver.LogUtils, "warn") as warn_mock:
+            ctx.hooks["after_session_initialized"]([])
+
+        self.assertEqual(app.message_history.messages, [
+            SYSTEM_MSG,
+            {"role": "user", "content": "keep"},
+        ])
+        self.assertIn("2 non-object message(s)", warn_mock.call_args.args[0])
         plugin["cleanup"]()
 
     def test_disabled_without_session_file(self):

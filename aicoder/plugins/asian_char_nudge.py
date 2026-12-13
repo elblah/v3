@@ -19,7 +19,6 @@ Commands:
     /asian-nudge on|off session toggle (env var is the persistent setting)
 """
 
-import re
 import time
 
 from aicoder.core.config import Config
@@ -28,7 +27,7 @@ from aicoder.utils.log import LogUtils
 
 # Unicode ranges covering CJK, Arabic, Indic, Thai, etc.
 # Excludes common symbols, math, emoji, punctuation blocks.
-_NON_LATIN_RE = re.compile(
+_NON_LATIN_PATTERN = (
     '['
     '\u4e00-\u9fff'   # CJK Unified Ideographs
     '\u3400-\u4dbf'   # CJK Extension A
@@ -69,6 +68,17 @@ _NON_LATIN_RE = re.compile(
     '\uff00-\uffef'   # Halfwidth and Fullwidth Forms
     ']'
 )
+_NON_LATIN_RE = None
+
+
+def _get_non_latin_re():
+    global _NON_LATIN_RE
+    if _NON_LATIN_RE is None:
+        import re
+
+        _NON_LATIN_RE = re.compile(_NON_LATIN_PATTERN)
+    return _NON_LATIN_RE
+
 
 # Consecutive offending replies we auto-re-ask before giving up and just
 # leaving a reminder. Prevents an endless auto-retry loop (and its cost).
@@ -126,7 +136,8 @@ def create_plugin(ctx):
         if not text:
             return
 
-        if not _NON_LATIN_RE.search(text):
+        non_latin_re = _get_non_latin_re()
+        if not non_latin_re.search(text):
             state["streak"] = 0  # clean reply ends the retry streak
             return
 
@@ -134,7 +145,7 @@ def create_plugin(ctx):
 
         if debug:
             c = Config.colors
-            matches = _NON_LATIN_RE.findall(text)
+            matches = non_latin_re.findall(text)
             sample = "".join(matches[:20])
             LogUtils.print(
                 f"{c['yellow']}[asian-nudge] #{state['count']} "

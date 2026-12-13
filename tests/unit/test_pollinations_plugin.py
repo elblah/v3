@@ -8,6 +8,7 @@ import io
 import os
 import sys
 import urllib.error
+import urllib.request
 
 import pytest
 
@@ -171,7 +172,7 @@ def test_fetch_rate_limit_maps_to_rate_limit_error(monkeypatch):
     def boom(*_a, **_k):
         raise http_error(402, b'{"message":"Retry after 8s"}', {"Retry-After": "8"})
 
-    monkeypatch.setattr(pl.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
     with pytest.raises(pl.RateLimitError) as info:
         pl._fetch("https://example.invalid", 5)
     assert info.value.retry_after == 8
@@ -182,7 +183,7 @@ def test_fetch_paid_model_403_is_not_rate_limit(monkeypatch):
     def boom(*_a, **_k):
         raise http_error(403, b'{"message":"kontext isn\'t part of the Classic API"}')
 
-    monkeypatch.setattr(pl.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
     with pytest.raises(pl.ImageError) as info:
         pl._fetch("https://example.invalid", 5)
     assert not isinstance(info.value, pl.RateLimitError)
@@ -193,7 +194,7 @@ def test_fetch_server_error_text(monkeypatch):
     def boom(*_a, **_k):
         raise http_error(500, b"", reason="Internal Server Error")
 
-    monkeypatch.setattr(pl.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
     with pytest.raises(pl.ImageError) as info:
         pl._fetch("https://example.invalid", 5)
     assert "500" in str(info.value)
@@ -201,7 +202,7 @@ def test_fetch_server_error_text(monkeypatch):
 
 def test_fetch_success_returns_body_and_headers(monkeypatch):
     body = make_jpeg(8, 8)
-    monkeypatch.setattr(pl.urllib.request, "urlopen", lambda *a, **k: FakeResponse(body, {"x-cache": "HIT"}))
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: FakeResponse(body, {"x-cache": "HIT"}))
     got, headers = pl._fetch("https://example.invalid", 5)
     assert got == body
     assert headers["x-cache"] == "HIT"
@@ -215,7 +216,7 @@ def test_fetch_sends_token(monkeypatch):
         return FakeResponse(make_jpeg())
 
     monkeypatch.setenv("POLLINATIONS_TOKEN", "secret")
-    monkeypatch.setattr(pl.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
     pl._fetch("https://example.invalid", 5)
     assert seen["auth"] == "Bearer secret"
 

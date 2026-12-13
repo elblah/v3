@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -172,6 +173,37 @@ class ArchiveSessionFileTest(unittest.TestCase):
 
         self.assertEqual(len(paths), 5)
         self.assertEqual(len(self.archives()), 5)
+
+    def test_more_than_one_hundred_same_second_archives_do_not_overwrite(self):
+        real_datetime = autosaver.datetime
+
+        class FixedDatetime(real_datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 1, 2, 3, 4, 5)
+
+        paths = set()
+        with mock.patch.object(autosaver, "datetime", FixedDatetime):
+            for i in range(101):
+                self.write_session(f"content {i}\n")
+                paths.add(archive_session_file(self.session, self.archive_dir))
+
+        self.assertEqual(len(paths), 101)
+        self.assertEqual(len(self.archives()), 101)
+        latest = next(path for path in paths if path.endswith("-100.jsonl"))
+        self.assertEqual(Path(latest).read_text(), "content 100\n")
+
+    def test_repeated_content_is_deduplicated_after_name_collision(self):
+        self.write_session("one\n")
+        first = archive_session_file(self.session, self.archive_dir)
+        self.write_session("two\n")
+        second = archive_session_file(self.session, self.archive_dir)
+
+        repeated = archive_session_file(self.session, self.archive_dir)
+
+        self.assertIsNone(repeated)
+        self.assertEqual(len(self.archives()), 2)
+        self.assertNotEqual(first, second)
 
 
 if __name__ == "__main__":

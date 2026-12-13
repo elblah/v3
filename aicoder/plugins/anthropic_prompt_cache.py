@@ -11,7 +11,6 @@ Caching strategy:
 Activated by AICODER_ANTHROPIC_CACHE=1 env var.
 """
 
-import copy
 
 from aicoder.core.config import Config
 from aicoder.utils.bool_utils import env_bool
@@ -57,6 +56,7 @@ def apply_anthropic_caching(data):
         return data
 
     # Work on a deep copy to avoid mutating original message history
+    import copy
     data = copy.deepcopy(data)
     messages = data.get("messages", [])
 

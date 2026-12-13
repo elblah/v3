@@ -23,26 +23,28 @@ never passed through argv or the environment, and never logged.
 """
 
 import atexit
-import base64
-import hmac
 import json
 import os
-import queue
 import re
-import secrets
 import shlex
-import socket
-import string
 import subprocess
 import threading
 import time
 from collections import deque
-from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from socketserver import ThreadingTCPServer
 
 from aicoder.core.config import Config
 from aicoder.utils.log import LogUtils
+
+
+def __getattr__(name):
+    """Defer server-only modules until sharing or authentication is used."""
+    if name in {"base64", "hmac", "queue", "secrets", "socket"}:
+        module = __import__(name)
+        globals()[name] = module
+        return module
+    raise AttributeError(name)
+
 
 PLUGIN_DIR = Path(__file__).resolve().parent
 
@@ -116,7 +118,7 @@ credentials, `stop` forgets them, so the next start needs --genpass or
 --password again.
 """
 
-PASSWORD_ALPHABET = string.ascii_letters + string.digits + "-_"
+PASSWORD_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
 
 
 # ------------------------------------------------------------- the server
@@ -440,6 +442,9 @@ class ShareServer:
     # ---------------------------------------------------------------- start
 
     def start(self):
+        from http.server import BaseHTTPRequestHandler
+        from socketserver import ThreadingTCPServer
+
         if self._srv is not None:
             raise ShareError("already running")
         if not pane_exists(self.pane):

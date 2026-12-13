@@ -47,7 +47,6 @@ import re
 
 from aicoder.core.config import Config
 from aicoder.core.nudges import add_nudge
-from aicoder.core.token_estimator import _message_cache
 from aicoder.utils.bool_utils import env_bool, TRUTHY, FALSY
 from aicoder.utils.log import LogUtils
 
@@ -152,6 +151,7 @@ def _content_str(content):
 
 
 def _msg_tokens(msg):
+    from aicoder.core.token_estimator import _message_cache
     tokens = _message_cache.get(id(msg), 0)
     if tokens:
         return tokens

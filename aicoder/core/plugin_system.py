@@ -16,11 +16,8 @@ import os
 import sys
 import time
 import importlib.util
-import threading
-import subprocess
 from typing import Any, Callable, Dict, List, Optional, Set, TYPE_CHECKING
 from aicoder.utils.log import LogUtils
-from pathlib import Path
 
 from aicoder.core.config import Config
 
@@ -244,11 +241,11 @@ class PluginSystem:
         plugin_files = []
         for filename in os.listdir(plugins_dir):
             if filename.endswith(".py") and not filename.startswith("_"):
-                plugin_files.append(filename)
+                plugin_files.append((os.path.splitext(filename)[0], filename))
 
         # Sort: numbered first (01_, 02_), then alphabetically
-        def sort_key(f):
-            stem = Path(f).stem
+        def sort_key(item):
+            stem = item[0]
             match = stem.split("_")[0]
             if match.isdigit():
                 return (0, int(match))
@@ -259,14 +256,14 @@ class PluginSystem:
         # Filter by PLUGINS_ALLOW if set
         allowed_plugins = Config.plugins_allow()
         if allowed_plugins is not None:
-            plugin_files = [f for f in plugin_files if Path(f).stem in allowed_plugins]
+            plugin_files = [item for item in plugin_files if item[0] in allowed_plugins]
 
         # Filter by PLUGINS_DENY (deny wins)
         denied_plugins = Config.plugins_deny()
         if denied_plugins:
-            plugin_files = [f for f in plugin_files if Path(f).stem not in denied_plugins]
+            plugin_files = [item for item in plugin_files if item[0] not in denied_plugins]
 
-        return [(Path(f).stem, os.path.join(plugins_dir, f)) for f in plugin_files]
+        return [(stem, os.path.join(plugins_dir, filename)) for stem, filename in plugin_files]
 
     def load_plugins(self) -> None:
         """

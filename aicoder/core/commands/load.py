@@ -78,43 +78,48 @@ class LoadCommand(BaseCommand):
                 LogUtils.error("No 'last' file found in current directory or .aicoder/last-session.json")
                 return CommandResult(should_quit=False, run_api_call=False)
 
-        # Call session change hooks before loading new session (allows plugins to cleanup state)
-        self.context.command_handler.plugin_system.call_hooks("on_session_change", "load")
-
         try:
             if not file_exists(filename):
                 LogUtils.error(f"Session file not found: {filename}")
                 return CommandResult(should_quit=False, run_api_call=False)
 
-            # Detect format based on file extension
+            # Parse and validate before cleanup hooks: a failed load must not
+            # delete the current session's autosave.
             is_jsonl = Path(filename).suffix.lower() == ".jsonl"
-            
             if is_jsonl:
-                # Load JSONL format
                 messages = read_jsonl(filename)
-                if messages and isinstance(messages, list):
-                    loaded = self._preserve_system_prompt(messages, self.context.message_history.get_messages())
-                    self.context.message_history.set_messages(loaded)
-                    LogUtils.success(f"Session loaded from {filename} (JSONL format)")
-                else:
-                    LogUtils.error("Invalid JSONL session file format")
             else:
-                # Load JSON format (backward compatibility)
                 session_data = read_file(filename)
-
-                # Handle both formats: direct array of messages or object with messages property
+                # Handle both a direct array and an object with messages.
                 messages = (
                     session_data
                     if isinstance(session_data, list)
                     else session_data.get("messages", [])
+                    if isinstance(session_data, dict)
+                    else []
                 )
 
-                if messages and isinstance(messages, list):
-                    loaded = self._preserve_system_prompt(messages, self.context.message_history.get_messages())
-                    self.context.message_history.set_messages(loaded)
-                    LogUtils.success(f"Session loaded from {filename} (JSON format)")
-                else:
-                    LogUtils.error("Invalid JSON session file format")
+            if not messages or not isinstance(messages, list):
+                LogUtils.error(f"Invalid {'JSONL' if is_jsonl else 'JSON'} session file format")
+                return CommandResult(should_quit=False, run_api_call=False)
+
+            invalid_count = sum(not isinstance(message, dict) for message in messages)
+            if invalid_count:
+                LogUtils.warn(f"[!] Skipped {invalid_count} non-object message(s) in {filename}")
+                messages = [message for message in messages if isinstance(message, dict)]
+            if not messages:
+                LogUtils.error("Session contains no valid messages")
+                return CommandResult(should_quit=False, run_api_call=False)
+
+            # Cleanup only after the replacement is known to be loadable.
+            self.context.command_handler.plugin_system.call_hooks("on_session_change", "load")
+            loaded = self._preserve_system_prompt(
+                messages, self.context.message_history.get_messages()
+            )
+            self.context.message_history.set_messages(loaded)
+            LogUtils.success(
+                f"Session loaded from {filename} ({'JSONL' if is_jsonl else 'JSON'} format)"
+            )
                     
         except Exception as e:
             LogUtils.error(f"Error loading session: {e}")

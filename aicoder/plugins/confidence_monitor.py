@@ -8,8 +8,6 @@ When MONITOR_CONFIDENCE_LEVEL=1:
 Vet/tmux capture-pane scrapes for auditing.
 """
 
-import copy
-
 from typing import Optional
 
 from aicoder.core.config import Config
@@ -52,6 +50,7 @@ def create_plugin(ctx):
 
     def modify_tool_definitions(tools):
         """Inject confidence param into all tool schemas."""
+        import copy
         tools = copy.deepcopy(tools)
         conf_prop = {
             "type": "integer",

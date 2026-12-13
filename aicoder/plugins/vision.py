@@ -13,7 +13,6 @@ Usage:
 import base64
 import os
 import re
-import secrets
 import shutil
 import struct
 import subprocess
@@ -94,6 +93,7 @@ def _verified_image_temp(file_path: str, context: str = "read_image") -> str:
     Raises FileNotFoundError if absent, ValueError on unsupported format,
     SandboxRaceError/OSError on escaped or blocked open.
     """
+    import secrets
     if not is_supported_image(file_path):
         raise ValueError(f"Unsupported image format: {file_path}")
     fd = _open_verified(file_path, os.O_RDONLY, context)

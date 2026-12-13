@@ -6,13 +6,10 @@ The AI sees its previous work in files and git history, allowing self-correction
 """
 
 import os
-import re
 from typing import Optional
 
 from aicoder.utils.log import LogUtils
 from aicoder.core.config import Config
-from aicoder.utils.temp_file_utils import create_temp_file, delete_file
-from aicoder.utils.tmux_edit_utils import tmux_open_editor
 
 
 class RalphService:
@@ -81,6 +78,8 @@ class RalphService:
     @classmethod
     def check_completion_promise(cls, text: str) -> bool:
         """Check if completion promise is in text (format: <promise>TEXT</promise>)"""
+        import re
+
         pattern = r"<promise>\s*([^<]+)\s*</promise>"
         matches = re.findall(pattern, text, re.IGNORECASE)
 
@@ -311,6 +310,9 @@ This is the user guidance set at the start of the loop process:
 
     def _edit_prompt(self, prefill: str) -> Optional[str]:
         """Write the loop prompt in $EDITOR (new tmux window). Returns prompt text or None."""
+        from aicoder.utils.temp_file_utils import create_temp_file, delete_file
+        from aicoder.utils.tmux_edit_utils import tmux_open_editor
+
         if not os.environ.get("TMUX"):
             LogUtils.error("Ralph edit requires a tmux environment")
             return None

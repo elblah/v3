@@ -9,8 +9,6 @@ import os
 import glob
 from datetime import datetime
 
-from aicoder.utils.json_utils import write_file
-
 
 def create_plugin(ctx):
     RECOVERY_DIR = ".aicoder"
@@ -32,13 +30,14 @@ def create_plugin(ctx):
         nonlocal _saved
         if _saved:
             return
-        _saved = True
         try:
             ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
             path = os.path.join(RECOVERY_DIR, f"session_recovery_{ts}.json")
             os.makedirs(RECOVERY_DIR, exist_ok=True)
             msgs = ctx.app.message_history.get_messages()
+            from aicoder.utils.json_utils import write_file
             write_file(path, msgs)
+            _saved = True
         except Exception:
             pass
 

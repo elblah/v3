@@ -70,6 +70,36 @@ class TestJsonlReadFile:
         finally:
             os.unlink(temp_path)
 
+    def test_read_warns_about_invalid_lines(self, tmp_path, monkeypatch):
+        from aicoder.utils.log import LogUtils
+
+        path = tmp_path / "damaged.jsonl"
+        path.write_text('{"role": "user"}\nbroken\n{"role": "assistant"}\n')
+        warnings = []
+        monkeypatch.setattr(LogUtils, "warn", warnings.append)
+
+        result = read_file(str(path))
+
+        assert len(result) == 2
+        assert len(warnings) == 1
+        assert "1 invalid JSONL message line" in warnings[0]
+        assert ": 2" in warnings[0]
+
+    def test_read_skips_non_object_messages(self, tmp_path, monkeypatch):
+        from aicoder.utils.log import LogUtils
+
+        path = tmp_path / "wrong-types.jsonl"
+        path.write_text('{"role": "user"}\nnull\n["not", "a", "message"]\n42\n')
+        warnings = []
+        monkeypatch.setattr(LogUtils, "warn", warnings.append)
+
+        result = read_file(str(path))
+
+        assert result == [{"role": "user"}]
+        assert len(warnings) == 1
+        assert "3 invalid JSONL message line(s)" in warnings[0]
+        assert ": 2, 3, 4" in warnings[0]
+
     def test_read_skips_empty_lines(self):
         """Test reading skips empty lines."""
         with tempfile.NamedTemporaryFile(mode='w', suffix='.jsonl', delete=False) as f:
@@ -154,6 +184,31 @@ class TestJsonlWriteFile:
             with open(path, "r") as f:
                 content = f.read()
             assert content == ""
+
+    def test_failed_rewrite_preserves_existing_file(self):
+        """A serialization failure must not truncate the previous session."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "session.jsonl")
+            original = b'{"role": "user", "content": "keep me"}\n'
+            with open(path, "wb") as f:
+                f.write(original)
+
+            with pytest.raises(Exception, match="Error writing JSONL file"):
+                write_file(path, [{"role": "user"}, {"bad": object()}])
+
+            with open(path, "rb") as f:
+                assert f.read() == original
+            assert os.listdir(tmpdir) == ["session.jsonl"]
+
+    def test_rewrite_preserves_file_mode(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "session.jsonl")
+            write_file(path, [{"role": "user"}])
+            os.chmod(path, 0o600)
+
+            write_file(path, [{"role": "assistant"}])
+
+            assert os.stat(path).st_mode & 0o777 == 0o600
 
 class TestJsonlRoundTrip:
     """Test round-trip read/write."""

@@ -27,9 +27,6 @@ ASK_USER_TIMEOUT seconds (default 60) so the AI never blocks on user input;
 timeout or cancel returns control to the AI.
 """
 
-import subprocess
-import shutil
-import textwrap
 import os
 from typing import Dict, Any, List
 
@@ -47,6 +44,8 @@ def create_plugin(ctx):
         return
 
     # Check if fzf is available
+    import shutil
+
     if not shutil.which("fzf"):
         LogUtils.warn("[ask_user] fzf not found - plugin disabled")
         LogUtils.print("    Install fzf to enable ask_user tool: https://github.com/junegunn/fzf")
@@ -57,6 +56,8 @@ def create_plugin(ctx):
         Wrap long options for fzf display.
         Returns (wrapped_options, original_map) where original_map maps first line to original text.
         """
+        import textwrap
+
         wrapped_options = []
         original_map = {}
         
@@ -88,6 +89,8 @@ def create_plugin(ctx):
             (None, "cancelled") if user dismissed (ESC)
             (None, "timeout") if no selection within `timeout` seconds
         """
+        import subprocess
+
         try:
             # Print question above fzf (fzf prompt doesn't wrap)
             print(f"\n{question}")

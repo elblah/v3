@@ -152,6 +152,41 @@ class TestWriteFile:
 
             assert "[\n" in content
 
+    def test_failed_replacement_preserves_existing_file(self, tmp_path, monkeypatch):
+        path = tmp_path / "session.json"
+        original = '[{"role": "user", "content": "keep me"}]'
+        path.write_text(original)
+
+        def fail_replace(source, destination):
+            raise OSError("simulated replacement failure")
+
+        monkeypatch.setattr(os, "replace", fail_replace)
+        with pytest.raises(Exception, match="Error writing file"):
+            write_file(str(path), [{"role": "assistant"}])
+
+        assert path.read_text() == original
+        assert list(tmp_path.iterdir()) == [path]
+
+    def test_rewrite_preserves_file_mode(self, tmp_path):
+        path = tmp_path / "session.json"
+        path.write_text("[]")
+        path.chmod(0o600)
+
+        write_file(str(path), [{"role": "assistant"}])
+
+        assert path.stat().st_mode & 0o777 == 0o600
+
+    def test_rewrite_follows_existing_symlink(self, tmp_path):
+        target = tmp_path / "target.json"
+        target.write_text("[]")
+        link = tmp_path / "session.json"
+        link.symlink_to(target)
+
+        write_file(str(link), [{"role": "assistant"}])
+
+        assert link.is_symlink()
+        assert json.loads(target.read_text()) == [{"role": "assistant"}]
+
 class TestReadFile:
     """Test read_file function."""
 

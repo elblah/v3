@@ -49,9 +49,6 @@ import os
 import random
 import re
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from typing import Any, Dict, Optional, Tuple
 
 from aicoder.utils.bool_utils import env_bool
@@ -247,6 +244,8 @@ def build_url(
     safe: bool = False,
 ) -> str:
     """Build the Pollinations GET URL for one image."""
+    import urllib.parse
+
     encoded = urllib.parse.quote(prompt.strip(), safe="")
     query = {
         "width": str(width),
@@ -333,6 +332,9 @@ def _describe_http_error(code: int, reason: str, body: str) -> str:
 
 def _fetch(url: str, timeout: float) -> Tuple[bytes, Dict[str, str]]:
     """One GET. Returns (body, headers). Maps every failure to ImageError."""
+    import urllib.error
+    import urllib.request
+
     headers = {
         "User-Agent": "aicoder-pollinations-plugin/1.0",
         "Accept": "image/*",

@@ -19,7 +19,6 @@ import sys
 import os
 import shutil
 import fcntl
-import hashlib
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -38,6 +37,7 @@ ARCHIVE_DAYS_DEFAULT = 10
 
 def _file_sha256(path):
     """Hex digest of a file's content, streaming (None if unreadable)."""
+    import hashlib
     h = hashlib.sha256()
     try:
         with open(path, "rb") as f:
@@ -118,14 +118,20 @@ def archive_session_file(session_path, archive_dir, enabled=None, days=None):
         out_dir.mkdir(parents=True, exist_ok=True)
         # Archive names sort by time, so the newest is the last one scanned.
         # The hash of the most recent archive is the whole dedup state.
-        existing = sorted(out_dir.glob("*.jsonl"))
+        def archive_order(path):
+            stamp, separator, suffix = path.stem.rpartition("-")
+            if separator and suffix.isdigit():
+                return stamp, int(suffix)
+            return path.stem, 0
+
+        existing = sorted(out_dir.glob("*.jsonl"), key=archive_order)
         if existing and _file_sha256(existing[-1]) == digest:
             return None
 
         stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
         dest = out_dir / f"{stamp}.jsonl"
         suffix = 0
-        while dest.exists() and suffix < 99:
+        while dest.exists():
             suffix += 1
             dest = out_dir / f"{stamp}-{suffix}.jsonl"
 
@@ -199,9 +205,9 @@ def create_plugin(ctx):
         LogUtils.print(f"[*] Session autosaver enabled: {session_file} ({'JSONL' if is_jsonl else 'JSON'} format)")
     
     def load_existing_session(messages):
-        """Load existing session from file, preserving current system prompt"""
+        """Load existing session from file, preserving current system prompt."""
         if not session_path.exists():
-            return
+            return False
         
         try:
             if is_jsonl:
@@ -211,7 +217,22 @@ def create_plugin(ctx):
                 # JSON format (backward compatibility)
                 from aicoder.utils.json_utils import read_file as read_json
                 existing_messages = read_json(session_file)
-            
+
+            if not isinstance(existing_messages, list):
+                raise ValueError("session root must be a list of messages")
+            invalid_count = sum(
+                not isinstance(message, dict) for message in existing_messages
+            )
+            if invalid_count:
+                LogUtils.warn(
+                    f"[!] Skipped {invalid_count} non-object message(s) "
+                    f"in {session_file}"
+                )
+                existing_messages = [
+                    message for message in existing_messages
+                    if isinstance(message, dict)
+                ]
+
             if existing_messages:
                 # Preserve current system prompt, only load chat messages
                 current = ctx.app.message_history.get_messages()
@@ -254,9 +275,10 @@ def create_plugin(ctx):
                 
                 # Re-estimate context after loading
                 ctx.app.message_history.estimate_context()
-                
+            return True
         except Exception as e:
             LogUtils.error(f"[!] Failed to load session from {session_file}: {e}")
+            return False
     
     def save_current_state():
         """Save current chat messages to session file (for initialization)"""
@@ -265,13 +287,7 @@ def create_plugin(ctx):
             # The write below truncates the old transcript: snapshot it first,
             # while it is still on disk.
             archive_before_loss("history replacement")
-            if is_jsonl:
-                from aicoder.utils.jsonl_utils import write_file as write_jsonl
-                write_jsonl(session_file, chat_messages)
-            else:
-                # JSON format (backward compatibility)
-                from aicoder.utils.json_utils import write_file as write_json
-                write_json(session_file, chat_messages)
+            _write_all(chat_messages)
         except Exception as e:
             LogUtils.error(f"[!] Failed to save current state to {session_file}: {e}")
     
@@ -282,12 +298,17 @@ def create_plugin(ctx):
         results insert mid-list) and memory is always a superset of the file,
         so nothing is lost here.
         """
+        nonlocal full_write_needed
+        full_write_needed = True
         if is_jsonl:
             from aicoder.utils.jsonl_utils import write_file as write_jsonl
             write_jsonl(session_file, chat_messages)
         else:
             from aicoder.utils.json_utils import write_file as write_json
             write_json(session_file, chat_messages)
+        full_write_needed = False
+
+    full_write_needed = False
 
     def save_message_to_session(message):
         """Persist a message, keeping the FILE order equal to the MEMORY order.
@@ -303,9 +324,10 @@ def create_plugin(ctx):
         So: append only when the message really is the last one in memory;
         otherwise rewrite the file from the (already correctly ordered) memory.
         """
+        nonlocal full_write_needed
         try:
             chat_messages = ctx.app.message_history.get_chat_messages()
-            if chat_messages and chat_messages[-1] is message:
+            if not full_write_needed and chat_messages and chat_messages[-1] is message:
                 if is_jsonl:
                     from aicoder.utils.jsonl_utils import append_file as append_jsonl
                     append_jsonl(session_file, message)
@@ -313,7 +335,11 @@ def create_plugin(ctx):
                     _write_all(chat_messages)
             else:
                 _write_all(chat_messages)
+            full_write_needed = False
         except Exception as e:
+            # A later append cannot fill a gap left by this failed write.
+            # Force the next save to rebuild the file from complete memory.
+            full_write_needed = True
             LogUtils.error(f"[!] Failed to save message to {session_file}: {e}")
     
     def _count_messages():
@@ -377,8 +403,8 @@ def create_plugin(ctx):
                 return
         
         try:
-            load_existing_session(messages)
-            LogUtils.print(f"[*] Loaded session from {session_file}")
+            if load_existing_session(messages):
+                LogUtils.print(f"[*] Loaded session from {session_file}")
         except Exception as e:
             LogUtils.error(f"[!] Failed to load session from {session_file}: {e}")
     
@@ -418,18 +444,11 @@ def create_plugin(ctx):
             # The write below truncates the old transcript: snapshot it first,
             # while it is still on disk.
             archive_before_loss("history replacement")
+            _write_all(chat_messages)
             if is_jsonl:
-                from aicoder.utils.jsonl_utils import write_file as write_jsonl
-                write_jsonl(session_file, chat_messages)
-                
                 from aicoder.core.config import Config
                 if Config.debug():
                     LogUtils.debug(f"[*] JSONL file recreated with current state after serious operation ({len(chat_messages)} messages)")
-            else:
-                # For JSON: Use normal save logic (will rewrite everything anyway)
-                from aicoder.utils.json_utils import write_file as write_json
-                write_json(session_file, chat_messages)
-                
         except Exception as e:
             LogUtils.error(f"[!] Failed to recreate session file after serious operation: {e}")
     

@@ -27,8 +27,6 @@ Commands:
     /cm                    - Alias
 """
 
-import hashlib
-import json
 import os
 
 from aicoder.core.config import Config
@@ -51,6 +49,9 @@ _RESET = "\033[0m"
 
 def _hash_message(msg: dict) -> str:
     """Deterministic hash of a single message dict"""
+    import hashlib
+    import json
+
     serialized = json.dumps(msg, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.md5(serialized.encode()).hexdigest()
 
