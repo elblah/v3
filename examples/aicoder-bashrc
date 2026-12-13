@@ -21,7 +21,7 @@ export TOOLS_COMPACT_SHOW_BUDGET=1
 export TOOLS_DENY="ask_user"
 
 # Force session saving as jsonl
-export SESSION_FILE_CONFIRM_AUTOLOAD=1
+export SESSION_FILE_CONFIRM_AUTOLOAD=0
 export SESSION_FILE=${SESSION_FILE:-".aicoder/current-session.jsonl"}
 
 export AICODER_FULL_VISION=1
