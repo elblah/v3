@@ -32,11 +32,23 @@ def create_plugin(ctx):
             return
         try:
             ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-            path = os.path.join(RECOVERY_DIR, f"session_recovery_{ts}.json")
             os.makedirs(RECOVERY_DIR, exist_ok=True)
             msgs = ctx.app.message_history.get_messages()
+            import tempfile
             from aicoder.utils.json_utils import write_file
-            write_file(path, msgs)
+
+            fd, path = tempfile.mkstemp(
+                prefix=f"session_recovery_{ts}_", suffix=".json", dir=RECOVERY_DIR
+            )
+            os.close(fd)
+            try:
+                write_file(path, msgs)
+            except Exception:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                raise
             _saved = True
         except Exception:
             pass

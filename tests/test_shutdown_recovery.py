@@ -41,6 +41,7 @@ def test_failed_snapshot_is_retried_then_saved_only_once(monkeypatch, tmp_path):
 
     ctx.hooks["on_sigterm"](15)
     assert attempts == 1
+    assert not list(tmp_path.glob(".aicoder/session_recovery_*.json"))
 
     ctx.hooks["on_sighup"](1)
     assert attempts == 2
@@ -64,3 +65,28 @@ def test_successful_snapshot_writes_messages_and_does_not_repeat(monkeypatch, tm
     files = list(tmp_path.glob(".aicoder/session_recovery_*.json"))
     assert len(files) == 1
     assert json.loads(files[0].read_text()) == messages
+
+
+def test_same_second_snapshots_do_not_overwrite_each_other(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    class FixedDatetime:
+        @staticmethod
+        def now():
+            return SimpleNamespace(strftime=lambda fmt: "2026-08-04_12-00-00")
+
+    monkeypatch.setattr(shutdown_recovery, "datetime", FixedDatetime)
+    first = FakeContext([{"role": "user", "content": "first instance"}])
+    second = FakeContext([{"role": "user", "content": "second instance"}])
+    shutdown_recovery.create_plugin(first)
+    shutdown_recovery.create_plugin(second)
+
+    first.hooks["on_sigterm"](15)
+    second.hooks["on_sigterm"](15)
+
+    files = list(tmp_path.glob(".aicoder/session_recovery_*.json"))
+    assert len(files) == 2
+    assert {json.loads(path.read_text())[0]["content"] for path in files} == {
+        "first instance",
+        "second instance",
+    }
