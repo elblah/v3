@@ -299,28 +299,9 @@ def validate_arguments(args):
         raise Exception('edit_file requires "old_string" argument')
 
 
-# Tool definition
-TOOL_DEFINITION = {
-    "type": "internal",
-    "auto_approved": False,  # Requires approval for safety
-    "approval_excludes_arguments": False,
-    "description": "Edits a file by replacing exact text matches.",
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "path": {"type": "string", "description": "Path to the file to edit"},
-            "old_string": {
-                "type": "string",
-                "description": "Text to replace (exact match required)",
-            },
-            "new_string": {
-                "type": "string",
-                "description": "New text to insert (deletes if empty or omitted)",
-            },
-        },
-        "required": ["path", "old_string"],
-    },
-}
+from aicoder.tools.internal.tool_definitions import TOOL_DEFINITIONS
+
+TOOL_DEFINITION = TOOL_DEFINITIONS["edit_file"]
 
 # Add methods to the definition
 TOOL_DEFINITION["execute"] = execute

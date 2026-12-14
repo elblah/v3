@@ -333,37 +333,11 @@ def execute(args: Dict[str, Any]) -> Dict[str, Any]:
         }
 
 
-# Tool definition
-TOOL_DEFINITION = {
-    "type": "internal",
-    "auto_approved": True,
-    "approval_excludes_arguments": False,
-    "approval_key_exclude_arguments": [],
-    "hide_results": False,
-    "description": "Search text in files using ripgrep with line numbers. The text is a regular expression (ripgrep syntax) - escape metacharacters like ( ) [ ] | to match them literally. Path defaults to current directory.",
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "text": {"type": "string", "description": "Text to search for (regular expression - escape metacharacters to match literally)."},
-            "path": {
-                "type": "string",
-                "description": "Directory path to search in (defaults to current directory).",
-            },
-            "max_results": {
-                "type": "number",
-                "description": f"Maximum number of results (defaults to {DEFAULT_MAX_RESULTS}).",
-            },
-            "context": {
-                "type": "number",
-                "description": "Number of lines to show before/after match (defaults to 2).",
-            },
-        },
-        "required": ["text"],
-        "additionalProperties": False,
-    },
-    "validateArguments": validateArguments,
-    "formatArguments": formatArguments,
-}
+from aicoder.tools.internal.tool_definitions import TOOL_DEFINITIONS
+
+TOOL_DEFINITION = TOOL_DEFINITIONS["grep"]
+TOOL_DEFINITION["validateArguments"] = validateArguments
+TOOL_DEFINITION["formatArguments"] = formatArguments
 
 # Add execute method to the definition
 TOOL_DEFINITION["execute"] = execute

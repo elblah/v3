@@ -271,27 +271,9 @@ def file_read(path: str) -> str:
     return read_file_verified(path)
 
 
-# Tool definition
-TOOL_DEFINITION = {
-    "type": "internal",
-    "auto_approved": False,  # Requires approval for safety
-    "approval_excludes_arguments": False,
-    "description": "Writes complete content to a file, creating directories as needed.",
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "path": {
-                "type": "string",
-                "description": "Path to the file system path where to write the content.",
-            },
-            "content": {
-                "type": "string",
-                "description": "The content to write to the file.",
-            },
-        },
-        "required": ["path", "content"],
-    },
-}
+from aicoder.tools.internal.tool_definitions import TOOL_DEFINITIONS
+
+TOOL_DEFINITION = TOOL_DEFINITIONS["write_file"]
 
 # Add methods to the definition
 TOOL_DEFINITION["execute"] = execute

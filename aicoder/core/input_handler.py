@@ -10,7 +10,6 @@ from typing import List, Optional, Callable
 import readline
 from aicoder.core.config import Config
 from aicoder.core import prompt_history
-from aicoder.tools.internal import run_shell_command
 from aicoder.utils.log import LogUtils
 
 
@@ -72,8 +71,10 @@ class InputHandler:
             return line.rstrip("\n")
 
         try:
-            # Kill any orphaned subprocess from Ctrl+C before showing prompt
-            if run_shell_command._active_proc is not None:
+            # Kill any orphaned subprocess from Ctrl+C before showing prompt.
+            # Avoid importing the shell tool until it has actually been used.
+            run_shell_command = sys.modules.get("aicoder.tools.internal.run_shell_command")
+            if run_shell_command and run_shell_command._active_proc is not None:
                 LogUtils.print(f"[*] Killing active subprocess (PID: {run_shell_command._active_proc.pid})")
                 run_shell_command.kill_active_process()
 

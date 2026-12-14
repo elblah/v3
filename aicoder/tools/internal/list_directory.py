@@ -235,36 +235,11 @@ def _list_recursive(path: str, max_depth: int, show_hidden: bool) -> list:
     return result
 
 
-# Tool definition
-TOOL_DEFINITION = {
-    "type": "internal",
-    "auto_approved": True,
-    "approval_excludes_arguments": False,
-    "approval_key_exclude_arguments": [],
-    "hide_results": False,
-    "description": "List files and directories recursively with optional pattern matching",
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "path": {
-                "type": "string",
-                "description": "Directory path to list (defaults to current directory)",
-            },
-            "pattern": {
-                "type": "string",
-                "description": "Optional glob pattern to filter files (e.g., '*.py', 'test_*.json')",
-            },
-            "max_depth": {
-                "type": "integer",
-                "description": "Maximum directory depth to list (default: 1 = current level only). max_depth=2 includes one level of subdirectories, etc.",
-                "default": 1
-            }
-        },
-        "additionalProperties": False,
-    },
-    "validateArguments": validateArguments,
-    "formatArguments": formatArguments,
-}
+from aicoder.tools.internal.tool_definitions import TOOL_DEFINITIONS
+
+TOOL_DEFINITION = TOOL_DEFINITIONS["list_directory"]
+TOOL_DEFINITION["validateArguments"] = validateArguments
+TOOL_DEFINITION["formatArguments"] = formatArguments
 
 # Add execute method to the definition
 TOOL_DEFINITION["execute"] = execute

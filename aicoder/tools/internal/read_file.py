@@ -160,33 +160,9 @@ def validate_arguments(args):
         raise Exception('read_file requires "path" argument (string)')
 
 
-# Tool definition
-TOOL_DEFINITION = {
-    "type": "internal",
-    "auto_approved": True,
-    "approval_excludes_arguments": False,
-    "description": "Reads the content from a specified file path.",
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "path": {
-                "type": "string",
-                "description": "The file system path to read from.",
-            },
-            "offset": {
-                "type": "integer",
-                "description": "The line number to start reading from (default: 0).",
-                "default": 0,
-            },
-            "limit": {
-                "type": "integer",
-                "description": f"The number of lines to read (default: {DEFAULT_READ_LIMIT}, can be increased to read more).",
-                "default": DEFAULT_READ_LIMIT,
-            },
-        },
-        "required": ["path"],
-    },
-}
+from aicoder.tools.internal.tool_definitions import TOOL_DEFINITIONS
+
+TOOL_DEFINITION = TOOL_DEFINITIONS["read_file"]
 
 # Add methods to the definition
 TOOL_DEFINITION["execute"] = execute

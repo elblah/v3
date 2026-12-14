@@ -385,35 +385,9 @@ def execute(args: Dict[str, Any]) -> Dict[str, Any]:
         }
 
 
-# Tool definition
-TOOL_DEFINITION = {
-    "type": "internal",
-    "auto_approved": False,  # Requires approval for safety
-    "approval_excludes_arguments": False,
-    "description": "Execute bash command with timeout",
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "command": {"type": "string", "description": "bash command to execute"},
-            "timeout": {
-                "type": "integer",
-                "description": f"Timeout in seconds (default: {DEFAULT_TIMEOUT}). IMPORTANT: For slow environments or compilation tasks (go build, cargo build, make, npm install, etc.), use much larger timeouts like 3600 (1 hour) to avoid wasting time on repeated timeout failures.",
-                "default": DEFAULT_TIMEOUT,
-            },
-            "cwd": {
-                "type": "string",
-                "description": "Working directory (optional)",
-                "default": None,
-            },
-            "live_output": {
-                "type": "boolean",
-                "description": "Show output live in user's terminal (default: false). Set true for long-running commands where user wants to see progress.",
-                "default": False,
-            },
-        },
-        "required": ["command"],
-    },
-}
+from aicoder.tools.internal.tool_definitions import TOOL_DEFINITIONS
+
+TOOL_DEFINITION = TOOL_DEFINITIONS["run_shell_command"]
 
 
 def format_arguments(args):

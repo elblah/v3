@@ -9,14 +9,71 @@ from typing import Dict, Any, Optional, List
 from aicoder.core.config import Config
 from aicoder.core.stats import Stats
 from aicoder.core.tool_formatter import ToolFormatter
-from aicoder.tools.internal.read_file import TOOL_DEFINITION as READ_FILE_DEF
-from aicoder.tools.internal.write_file import TOOL_DEFINITION as WRITE_FILE_DEF
-from aicoder.tools.internal.edit_file import TOOL_DEFINITION as EDIT_FILE_DEF
-from aicoder.tools.internal.run_shell_command import (
-    TOOL_DEFINITION as RUN_SHELL_COMMAND_DEF,
+from aicoder.tools.internal.tool_definitions import TOOL_DEFINITIONS
+
+
+_LAZY_TOOL_METHODS = frozenset(
+    ("execute", "formatArguments", "validateArguments", "generatePreview")
 )
-from aicoder.tools.internal.grep import TOOL_DEFINITION as GREP_DEF
-from aicoder.tools.internal.list_directory import TOOL_DEFINITION as LIST_DIRECTORY_DEF
+
+
+class LazyToolDefinition(dict):
+    """Internal tool metadata that imports its implementation on first use."""
+
+    def __init__(self, name, definition, manager):
+        super().__init__(definition)
+        self.name = name
+        self.manager = manager
+        self.module = None
+        self.loaded = False
+
+    def _load(self):
+        if self.loaded:
+            return
+        module = __import__(
+            f"aicoder.tools.internal.{self.name}", fromlist=["TOOL_DEFINITION"]
+        )
+        self.update(
+            (key, value)
+            for key, value in module.TOOL_DEFINITION.items()
+            if key in _LAZY_TOOL_METHODS
+        )
+        self.module = module
+        set_plugin_system = getattr(module, "set_plugin_system", None)
+        if set_plugin_system and self.manager.plugin_system is not None:
+            set_plugin_system(self.manager.plugin_system)
+        self.loaded = True
+
+    def _copy_state_to(self, copied):
+        copied.module = self.module
+        copied.loaded = self.loaded
+        return copied
+
+    def __copy__(self):
+        return self._copy_state_to(
+            LazyToolDefinition(self.name, dict(self), self.manager)
+        )
+
+    def copy(self):
+        return self.__copy__()
+
+    def __deepcopy__(self, memo):
+        import copy
+
+        copied = LazyToolDefinition(
+            self.name, copy.deepcopy(dict(self), memo), self.manager
+        )
+        return self._copy_state_to(copied)
+
+    def get(self, key, default=None):
+        if key in _LAZY_TOOL_METHODS:
+            self._load()
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        if key in _LAZY_TOOL_METHODS:
+            self._load()
+        return super().__getitem__(key)
 
 
 class ToolManager:
@@ -34,31 +91,20 @@ class ToolManager:
         """Set plugin system reference and initialize tools that need it"""
         self.plugin_system = plugin_system
 
-        # Initialize internal tools that need plugin system access
-        from aicoder.tools.internal.write_file import set_plugin_system as write_file_set_plugin_system
-        write_file_set_plugin_system(plugin_system)
-
-        from aicoder.tools.internal.edit_file import set_plugin_system as edit_file_set_plugin_system
-        edit_file_set_plugin_system(plugin_system)
-
-        from aicoder.tools.internal.read_file import set_plugin_system as read_file_set_plugin_system
-        read_file_set_plugin_system(plugin_system)
-
-        from aicoder.tools.internal.run_shell_command import set_plugin_system as run_shell_command_set_plugin_system
-        run_shell_command_set_plugin_system(plugin_system)
-
         from aicoder.utils.file_utils import set_plugin_system as file_utils_set_plugin_system
         file_utils_set_plugin_system(plugin_system)
+
+        for tool_def in self.tools.values():
+            if isinstance(tool_def, LazyToolDefinition) and tool_def.loaded:
+                set_plugin_system = getattr(tool_def.module, "set_plugin_system", None)
+                if set_plugin_system:
+                    set_plugin_system(plugin_system)
 
     def _register_internal_tools(self):
         """Register all internal tools (filtered by TOOLS_ALLOW and TOOLS_DENY)"""
         all_tools = {
-            "read_file": READ_FILE_DEF,
-            "write_file": WRITE_FILE_DEF,
-            "edit_file": EDIT_FILE_DEF,
-            "run_shell_command": RUN_SHELL_COMMAND_DEF,
-            "grep": GREP_DEF,
-            "list_directory": LIST_DIRECTORY_DEF,
+            name: LazyToolDefinition(name, definition, self)
+            for name, definition in TOOL_DEFINITIONS.items()
         }
 
         allowed = Config.tools_allow()
