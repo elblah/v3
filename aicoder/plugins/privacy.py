@@ -39,6 +39,8 @@ REGISTRY = [
     ".aicoder/last-response.json",       # debug: raw response dump
     ".aicoder/last-session.json",        # core autosave (when SESSION_FILE is unset)
     ".aicoder/errors.log",               # tracebacks (may embed payloads)
+    ".aicoder/redactor",                 # redactor plugin map (real emails/domains)
+    ".aicoder/redactor.rules",           # redactor plugin rules (user config)
     ".aicoder/occapture",                # third-party capture dumps
     ".aicoder/.aicoder",                 # stale nested state dir
 ]

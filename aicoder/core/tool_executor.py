@@ -79,6 +79,11 @@ class ToolExecutor:
         # Parse arguments
         arguments = self._parse_tool_arguments(tool_call.get("function", {}).get("arguments", "{}"))
 
+        # Plugins may mutate arguments in place before preview/approval/execution
+        # (e.g. unmasking redacted values). Runs unconditionally, incl. yolo.
+        if self.plugin_system:
+            self.plugin_system.call_hooks("before_tool_execution", tool_name, arguments)
+
         # Display tool info
         LogUtils.printc(f"\n[*] Tool: {tool_name}", color="yellow", bold=True)
 

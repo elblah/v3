@@ -82,11 +82,28 @@ class StreamProcessor:
         results = self.plugin_system.call_hooks("on_stream_display", channel, text)
         return bool(results and any(results))
 
-    def _flush_display(self, reset_timer: bool = False) -> None:
-        """Write buffered live display output, if any."""
+    def _transform_display(self, text: str) -> str:
+        """Let plugins rewrite display text at flush time (assembled text,
+        so tokens split across chunks are whole again)."""
+        if not self.plugin_system or not text:
+            return text
+        for result in self.plugin_system.call_hooks("transform_stream_display", text) or []:
+            if isinstance(result, str) and result:
+                text = result
+        return text
+
+    def _flush_display(self, reset_timer: bool = False, final: bool = False) -> None:
+        """Write buffered live display output, if any. Non-final flushes
+        hold back a trailing unclosed '[' token fragment (no space, no
+        ']') so a transform hook never sees half a token."""
         if self._pending_display:
-            builtins.print(self._pending_display, end="", flush=True)
-            self._pending_display = ""
+            text, self._pending_display = self._pending_display, ""
+            if not final:
+                idx = text.rfind("[")
+                if idx >= 0 and "]" not in text[idx:] and " " not in text[idx:]:
+                    text, self._pending_display = text[:idx], text[idx:]
+            if text:
+                builtins.print(self._transform_display(text), end="", flush=True)
             self._last_display_flush = 0.0 if reset_timer else time.monotonic()
         elif reset_timer:
             self._last_display_flush = 0.0
@@ -234,7 +251,7 @@ class StreamProcessor:
                         # whitespace-only chunks that get lstripped to nothing
                         if not reasoning_printed and Config.show_reasoning() and accumulated_reasoning:
                             self._flush_display()
-                            builtins.print(f"\n{Config.colors['dim']}Reasoning: {accumulated_reasoning}{Config.colors['reset']}\n")
+                            builtins.print(f"\n{Config.colors['dim']}Reasoning: {self._transform_display(accumulated_reasoning)}{Config.colors['reset']}\n")
                             reasoning_printed = True
                         # Strip leading whitespace for cleaner output
                         if full_response == "":
@@ -268,7 +285,7 @@ class StreamProcessor:
                     finish_reason = choice["finish_reason"]
 
             self._spin_stop()
-            self._flush_display()
+            self._flush_display(final=True)
 
             if self.stream_aborted:
                 return {
@@ -283,7 +300,7 @@ class StreamProcessor:
             # Reasoning not yet printed (e.g. tool-call-only turn, reasoning after
             # last content chunk) — print it now before the stream ends.
             if not reasoning_printed and Config.show_reasoning() and accumulated_reasoning:
-                builtins.print(f"\n{Config.colors['dim']}Reasoning: {accumulated_reasoning}{Config.colors['reset']}\n")
+                builtins.print(f"\n{Config.colors['dim']}Reasoning: {self._transform_display(accumulated_reasoning)}{Config.colors['reset']}\n")
                 reasoning_printed = True
 
             # Print reasoning detection status when DEBUG is on
@@ -295,7 +312,7 @@ class StreamProcessor:
 
         except Exception as e:
             self._spin_stop()
-            self._flush_display()
+            self._flush_display(final=True)
             LogUtils.error(f"[Streaming error: {e}]")
             return {
                 "should_continue": False,
