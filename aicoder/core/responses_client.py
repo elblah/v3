@@ -269,17 +269,25 @@ class ResponsesClient:
 
         # Reasoning effort is nested in the Responses API. Valid values:
         # minimal/low/medium/high/xhigh. "none"/"max" are rejected -> omit.
+        # Thinking off: omit reasoning entirely (Responses has no "disabled"
+        # equivalent to send; a bare request is unreasoned by default).
         effort = Config.reasoning_effort()
-        if effort and effort.lower() not in ("none", "max"):
+        if effort and effort.lower() not in ("none", "max") and Config.thinking() != "off":
             request_data["reasoning"] = {"effort": effort.lower()}
             # Required to receive encrypted reasoning items (store=false
             # continuity: items are replayed as input on the next request).
             request_data["include"] = ["reasoning.encrypted_content"]
 
-        # Escape hatch for provider-specific fields
+        # Escape hatch for provider-specific fields. The chat-shape
+        # {"thinking": ...} block (from thinking_extra_body) has no
+        # Responses equivalent and gateways reject it, so it is dropped
+        # here; use AICODER_THINKING_EXTRA_BODY via transform_request
+        # plugins for provider-specific fields instead.
         thinking_extra = Config.thinking_extra_body()
         if thinking_extra:
-            request_data.update(thinking_extra)
+            for key, value in thinking_extra.items():
+                if key != "thinking":
+                    request_data[key] = value
 
         # Transform hook for provider-specific formats
         if self._plugin_system:

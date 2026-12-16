@@ -194,7 +194,7 @@ class Config:
         model = Config.model() or "unknown"
         model_short = model.split("/")[-1] if "/" in model else model
         effort = Config.reasoning_effort()
-        if effort:
+        if effort and Config.thinking() != "off":
             return f"AI ({model_short}@{effort}): "
         return f"AI ({model_short}): "
 
@@ -484,6 +484,14 @@ class Config:
             # dialects that may rely on it.
             if cls.get_reasoning_format() == "anthropic":
                 return None
+            # Responses destinations reject chat-shape "thinking" blocks
+            # in any form; formats without extra_body must omit it too.
+            if os.environ.get("API_PROVIDER", "").lower() == "responses":
+                return None
+            fmt = cls.get_reasoning_format()
+            if fmt and fmt in cls._reasoning_formats:
+                if not cls._reasoning_formats[fmt].get("uses_extra_body", True):
+                    return None
             return {"thinking": {"type": "disabled"}}
         elif mode == "on":
             fmt = cls.get_reasoning_format()
