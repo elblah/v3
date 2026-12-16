@@ -193,6 +193,9 @@ class Config:
             return Config._ai_prefix_override
         model = Config.model() or "unknown"
         model_short = model.split("/")[-1] if "/" in model else model
+        effort = Config.reasoning_effort()
+        if effort:
+            return f"AI ({model_short}@{effort}): "
         return f"AI ({model_short}): "
 
     # Suppress error body - initialize from env var ONCE at module load time
