@@ -330,7 +330,7 @@ class StreamingClient:
             ("presence_penalty", Config.presence_penalty()),
             ("top_k", Config.top_k()),
             ("repetition_penalty", Config.repetition_penalty()),
-            ("max_tokens", Config.max_tokens()),
+            ("max_tokens", Config.effective_max_tokens()),
         ]
 
         for param_name, value in optional_params:

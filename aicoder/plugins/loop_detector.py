@@ -21,10 +21,13 @@ MIN_REPEATS times anywhere in the window aborts legitimate structured output
 The plugin prints the abort notice itself; the core only honors the request
 and returns the prompt.
 
-Enable (off by default: it produced false positives on legitimate structured
-output, aborting real turns):
-  - command /loop-detector on (session override; on|off, no args shows status)
-  - env AICODER_LOOP_DETECTOR=1 (1/true/yes/on/enable/...)
+Enabled by default with guards against the false positives that used to abort
+real turns:
+  - detection starts only after MIN_DETECT_CHARS per channel/tool call
+  - each tool call starts with a fresh buffer, so parallel tool calls are not
+    mistaken for one repeated stream
+  - command /loop-detector on|off (session override; no args shows status)
+  - env AICODER_LOOP_DETECTOR=0 disables it persistently
   - NVIDIA NIM (free tier): a runaway model costs nothing there, so the
     detector stays off even when the env var asks for it.
 """
@@ -35,9 +38,10 @@ from aicoder.utils.log import LogUtils
 
 WINDOW_WORDS = 200        # rolling history kept per channel
 NEEDLE_WORDS = 30         # longest repeating run that is still searched for
-MIN_REPEATS = 3           # contiguous copies of the run needed to trip
+MIN_REPEATS = 4           # contiguous copies of the run needed to trip
 CHECK_EVERY_CHARS = 200   # buffered characters per check
 MAX_PENDING_CHARS = 1600  # cap for one whitespace-free run (base64 blobs etc.)
+MIN_DETECT_CHARS = 16384  # ignore short legit repeats; watch only large output
 
 # Words are the tokens; punctuation that glues words together in compact JSON
 # (tool arguments arrive with no spaces at all) counts as a separator too.
@@ -75,19 +79,20 @@ def _detector_state() -> tuple[bool, str]:
     Re-read per response so a mid-session model switch is honored; the reason
     string is only shown by /loop-detector.
     """
-    if not env_bool("AICODER_LOOP_DETECTOR", False):
-        return False, "off by default (AICODER_LOOP_DETECTOR=1 to enable)"
+    if not env_bool("AICODER_LOOP_DETECTOR", True):
+        return False, "disabled by AICODER_LOOP_DETECTOR=0"
     # NVIDIA NIM is a free tier: a looping model there costs nothing.
     if "nvidia" in Config.base_url().lower():
         return False, "off by default on NVIDIA NIM (free tier)"
-    return True, "AICODER_LOOP_DETECTOR=1"
+    return True, "default"
 
 
 def create_plugin(ctx):
     pending = {}
     window = {}
-    enabled = False
-    reason = "off by default"
+    seen = {}
+    enabled = True
+    reason = "default"
     override = None  # None = env/default rules; True/False = forced via command
 
     def _refresh():
@@ -100,16 +105,25 @@ def create_plugin(ctx):
         if not enabled:
             pending.clear()
             window.clear()
+            seen.clear()
 
     def _on_stream_start():
         # Re-evaluated per response: the model/base URL can change mid-session.
         _refresh()
         pending.clear()
         window.clear()
+        seen.clear()
+
+    def _on_stream_tool_call_start(_key):
+        # A new parallel tool call is not a repetition of the previous one.
+        pending.pop("tool_args", None)
+        window.pop("tool_args", None)
+        seen.pop("tool_args", None)
 
     def _on_stream_text(channel: str, text: str) -> bool:
         if not enabled or not text:
             return False
+        seen[channel] = seen.get(channel, 0) + len(text)
         buf = pending.get(channel, "") + text.translate(_SEPARATORS)
         if len(buf) > MAX_PENDING_CHARS:
             # Whitespace-free run (binary/base64 arguments): keep the tail only,
@@ -124,9 +138,10 @@ def create_plugin(ctx):
             words = (window.get(channel, []) + buf[:cut].split())[-WINDOW_WORDS:]
             buf = buf[cut + 1:]
             window[channel] = words
-            if _repeats(words):
+            if seen[channel] >= MIN_DETECT_CHARS and _repeats(words):
                 pending.pop(channel, None)
                 window.pop(channel, None)
+                seen.pop(channel, None)
                 c = Config.colors
                 LogUtils.print(
                     f"\n{c['bold']}{c['yellow']}[loop-detector]{c['reset']}"
@@ -155,13 +170,15 @@ def create_plugin(ctx):
         _refresh()
         return (
             f"Loop detector: {'enabled' if enabled else 'disabled'} ({reason})\n"
+            f"- active after {MIN_DETECT_CHARS} chars per channel/tool call\n"
             f"- trips when a run of 1-{NEEDLE_WORDS} words repeats "
             f"back-to-back {MIN_REPEATS}x inside a {WINDOW_WORDS}-word window\n"
             f"- /loop-detector on|off - override for this session\n"
-            f"- AICODER_LOOP_DETECTOR=1 in the environment - persistent on\n"
+            f"- AICODER_LOOP_DETECTOR=0 in the environment - persistent off\n"
         )
 
     ctx.register_hook("on_stream_start", _on_stream_start)
+    ctx.register_hook("on_stream_tool_call_start", _on_stream_tool_call_start)
     ctx.register_hook("on_stream_text", _on_stream_text)
     ctx.register_command(
         "/loop-detector",

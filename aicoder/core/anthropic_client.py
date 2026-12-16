@@ -75,7 +75,7 @@ class AnthropicClient:
             self.stats.increment_api_requests()
 
         max_retries = Config.effective_max_retries()
-        max_tokens = Config.max_tokens() if Config.max_tokens() else 8192
+        max_tokens = Config.effective_max_tokens()
 
         for attempt_num in range(1, max_retries + 1) if max_retries > 0 else itertools.count(1):
             try:

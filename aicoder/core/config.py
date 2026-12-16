@@ -10,6 +10,12 @@ from aicoder.utils.bool_utils import parse_bool, env_bool
 from aicoder.utils.log import LogUtils
 
 
+# Safety ceiling for one model response. Without an explicit limit some
+# OpenAI-compatible providers allow 32k+ output tokens, so a runaway stream
+# can grow for a very long time. Override with MAX_TOKENS.
+DEFAULT_MAX_TOKENS = 16384
+
+
 class Config:
     """
     Configuration module for AI Coder
@@ -822,11 +828,17 @@ class Config:
     @staticmethod
     def max_tokens():
         """
-        Get max tokens setting
+        Get explicit max tokens setting (None when unset)
 
         """
         max_tokens = os.environ.get("MAX_TOKENS")
         return int(max_tokens) if max_tokens else None
+
+    @staticmethod
+    def effective_max_tokens() -> int:
+        """Max tokens sent to the provider: explicit MAX_TOKENS or safe default."""
+        value = Config.max_tokens()
+        return value if value is not None else DEFAULT_MAX_TOKENS
 
     @staticmethod
     def top_p() -> float:

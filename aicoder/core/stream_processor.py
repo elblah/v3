@@ -305,9 +305,6 @@ class StreamProcessor:
                 f"args={args[:50]!r}"
             )
 
-        if args:
-            self._emit_stream_text("tool_args", args)
-
         # Determine which accumulated call this chunk belongs to.
         if tool_id:
             key = tool_id
@@ -338,6 +335,12 @@ class StreamProcessor:
                 key = next(reversed(accumulated_tool_calls))
                 # Re-insert to keep "most recent" ordering deterministic.
                 accumulated_tool_calls[key] = accumulated_tool_calls.pop(key)
+
+        if key not in accumulated_tool_calls and self.plugin_system:
+            self.plugin_system.call_hooks("on_stream_tool_call_start", key)
+
+        if args:
+            self._emit_stream_text("tool_args", args)
 
         if key not in accumulated_tool_calls:
             accumulated_tool_calls[key] = {

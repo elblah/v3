@@ -1,10 +1,13 @@
 """Unit tests for the loop detector's repetition test."""
 
+from aicoder.core.config import Config
 from aicoder.plugins.loop_detector import (
+    MIN_DETECT_CHARS,
     MIN_REPEATS,
     NEEDLE_WORDS,
     _SEPARATORS,
     _repeats,
+    create_plugin,
 )
 
 
@@ -81,3 +84,55 @@ def test_plain_prose_is_not_a_loop():
         "already run on this machine without asking anybody first."
     )
     assert _repeats(words(prose)) is False
+
+
+class _Ctx:
+    def __init__(self):
+        self.hooks = {}
+        self.commands = {}
+
+    def register_hook(self, name, handler):
+        self.hooks[name] = handler
+
+    def register_command(self, name, handler, description=""):
+        self.commands[name] = handler
+
+
+def _plugin(monkeypatch):
+    monkeypatch.setattr(Config, "base_url", staticmethod(lambda: "https://api.example.com"))
+    ctx = _Ctx()
+    create_plugin(ctx)
+    return ctx
+
+
+def test_enabled_by_default(monkeypatch):
+    monkeypatch.delenv("AICODER_LOOP_DETECTOR", raising=False)
+    ctx = _plugin(monkeypatch)
+    status = ctx.commands["/loop-detector"]("")
+    assert "Loop detector: enabled (default)" in status
+
+
+def test_detection_waits_for_minimum_volume(monkeypatch):
+    ctx = _plugin(monkeypatch)
+    ctx.commands["/loop-detector"]("on")
+    ctx.hooks["on_stream_start"]()
+    chunk = "loop " * 40  # 200 chars, repeated enough to trip _repeats
+    for _ in range((MIN_DETECT_CHARS - 1) // len(chunk)):
+        assert ctx.hooks["on_stream_text"]("content", chunk) is False
+    for _ in range(4):
+        if ctx.hooks["on_stream_text"]("content", chunk):
+            break
+    else:
+        raise AssertionError("loop not detected after passing volume threshold")
+
+
+def test_new_tool_call_resets_tool_args_buffers(monkeypatch):
+    ctx = _plugin(monkeypatch)
+    ctx.commands["/loop-detector"]("on")
+    ctx.hooks["on_stream_start"]()
+    chunk = "loop " * 40
+    calls = MIN_DETECT_CHARS // len(chunk) - 1
+    for key in ("call_a", "call_b"):
+        ctx.hooks["on_stream_tool_call_start"](key)
+        for _ in range(calls):
+            assert ctx.hooks["on_stream_text"]("tool_args", chunk) is False

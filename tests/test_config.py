@@ -426,6 +426,14 @@ class TestConfigTemperatureEdgeCases:
         with pytest.raises(ValueError):
             config.Config.max_tokens()
 
+    def test_effective_max_tokens_defaults_to_safety_ceiling(self, monkeypatch):
+        monkeypatch.delenv("MAX_TOKENS", raising=False)
+        assert config.Config.effective_max_tokens() == 16384
+
+    def test_effective_max_tokens_honors_env_override(self, monkeypatch):
+        monkeypatch.setenv("MAX_TOKENS", "4096")
+        assert config.Config.effective_max_tokens() == 4096
+
 
 class TestConfigAutoCompactThreshold:
     """Tests for auto-compact threshold calculation"""

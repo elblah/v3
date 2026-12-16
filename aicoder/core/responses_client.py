@@ -249,11 +249,8 @@ class ResponsesClient:
         if system_parts:
             request_data["instructions"] = "\n".join(system_parts)
 
-        # Responses API uses max_output_tokens; only send when configured
-        # (endpoint may reject unknown/empty limits on free models).
-        max_tokens = Config.max_tokens()
-        if max_tokens:
-            request_data["max_output_tokens"] = max_tokens
+        # Responses API uses max_output_tokens; always send a bounded limit.
+        request_data["max_output_tokens"] = Config.effective_max_tokens()
 
         if send_tools and self.tool_manager:
             tools = self.tool_manager.get_tool_definitions()

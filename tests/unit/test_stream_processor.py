@@ -456,6 +456,30 @@ class TestAccumulateToolCall:
         assert accumulated["call_1"]["function"]["name"] == "read_file"
         assert accumulated["call_1"]["function"]["arguments"] == "path=\"/test\""
 
+    def test_tool_call_start_hook_fires_once_per_call(self):
+        class _PluginSystem:
+            def __init__(self):
+                self.calls = []
+
+            def call_hooks(self, name, *args):
+                self.calls.append((name, args))
+
+        plugin_system = _PluginSystem()
+        self.processor.plugin_system = plugin_system
+        accumulated = {}
+
+        first = {"index": 0, "id": "call_1", "function": {"name": "grep", "arguments": "a"}}
+        more = {"index": 0, "function": {"arguments": "b"}}
+        second = {"index": 1, "id": "call_2", "function": {"name": "ls", "arguments": "c"}}
+
+        self.processor.accumulate_tool_call(first, accumulated)
+        self.processor.accumulate_tool_call(more, accumulated)
+        self.processor.accumulate_tool_call(second, accumulated)
+
+        starts = [args for name, args in plugin_system.calls
+                  if name == "on_stream_tool_call_start"]
+        assert starts == [("call_1",), ("call_2",)]
+
     def test_accumulate_preserves_extra_content(self):
         """Gemini extra_content (thought_signature) survives accumulation."""
         tool_call = {
