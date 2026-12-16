@@ -9,12 +9,33 @@ import sys
 
 from aicoder.core.stream_processor import StreamProcessor
 
+
+class _FakePluginSystem:
+    def __init__(self, abort_text=None, suppress_text=None):
+        self.abort_text = abort_text
+        self.suppress_text = suppress_text
+
+    def call_hooks(self, name, *args):
+        if name == "on_stream_display":
+            channel, text = args
+            if self.suppress_text and channel == "content" and text == self.suppress_text:
+                return [True]
+            return [False]
+        if name == "on_stream_text":
+            channel, text = args
+            if self.abort_text and channel == "content" and text == self.abort_text:
+                return [True]
+            return [False]
+        return []
+
+
 class TestStreamProcessor:
     """Test StreamProcessor class."""
 
     def setup_method(self):
         """Set up test fixtures."""
         self.mock_streaming_client = Mock()
+        self.mock_streaming_client.process_with_colorization.side_effect = lambda text: text
         self.processor = StreamProcessor(self.mock_streaming_client)
 
         # Mock Config reasoning methods to avoid env var interference
@@ -431,6 +452,153 @@ class TestStreamProcessor:
         assert result["should_continue"] == True
         assert result["reasoning_content"] == "Reasoning..."
         assert result["full_response"] == "Content..."
+
+    def test_stream_display_throttled_and_flushed_at_end(self, monkeypatch):
+        monkeypatch.setenv("AICODER_STREAM_FLUSH_MS", "500")
+        chunks = [
+            {"choices": [{"delta": {"content": "Hello "}}], "usage": None},
+            {"choices": [{"delta": {"content": "world"}}], "usage": None},
+            {"choices": [{"delta": {"content": "!"}}], "usage": None},
+        ]
+        self.mock_streaming_client.stream_request.return_value = iter(chunks)
+
+        with patch('builtins.print') as mock_print, \
+                patch('aicoder.core.stream_processor.time.monotonic', return_value=100.0):
+            result = self.processor.process_stream(
+                [{"role": "user", "content": "hi"}], Mock(return_value=True), Mock()
+            )
+
+        assert result["full_response"] == "Hello world!"
+        printed = [c.args[0] for c in mock_print.call_args_list]
+        assert printed == ["Hello ", "world!"]
+
+    def test_stream_display_immediate_when_configured_zero(self, monkeypatch):
+        monkeypatch.setenv("AICODER_STREAM_FLUSH_MS", "0")
+        chunks = [
+            {"choices": [{"delta": {"content": "A"}}], "usage": None},
+            {"choices": [{"delta": {"content": "B"}}], "usage": None},
+        ]
+        self.mock_streaming_client.stream_request.return_value = iter(chunks)
+
+        with patch('builtins.print') as mock_print:
+            self.processor.process_stream(
+                [{"role": "user", "content": "hi"}], Mock(return_value=True), Mock()
+            )
+
+        printed = [c.args[0] for c in mock_print.call_args_list]
+        assert printed == ["A", "B"]
+
+    def test_stream_display_flushes_on_interruption(self, monkeypatch):
+        monkeypatch.setenv("AICODER_STREAM_FLUSH_MS", "500")
+        chunks = [
+            {"choices": [{"delta": {"content": "first"}}], "usage": None},
+            {"choices": [{"delta": {"content": "second"}}], "usage": None},
+            {"choices": [{"delta": {"content": "third"}}], "usage": None},
+        ]
+        self.mock_streaming_client.stream_request.return_value = iter(chunks)
+
+        with patch('builtins.print') as mock_print, \
+                patch('aicoder.core.stream_processor.time.monotonic', return_value=100.0):
+            result = self.processor.process_stream(
+                [{"role": "user", "content": "hi"}],
+                Mock(side_effect=[True, True, False]),
+                Mock(),
+            )
+
+        assert result["should_continue"] is False
+        printed = [c.args[0] for c in mock_print.call_args_list]
+        assert printed[0] == "first"
+        assert "second" in printed
+        assert "secondthird" not in printed
+
+    def test_stream_display_flushes_on_abort(self, monkeypatch):
+        monkeypatch.setenv("AICODER_STREAM_FLUSH_MS", "500")
+        chunks = [
+            {"choices": [{"delta": {"content": "first"}}], "usage": None},
+            {"choices": [{"delta": {"content": "second"}}], "usage": None},
+        ]
+        self.mock_streaming_client.stream_request.return_value = iter(chunks)
+        self.processor.plugin_system = _FakePluginSystem(abort_text="second")
+
+        with patch('builtins.print') as mock_print, \
+                patch('aicoder.core.stream_processor.time.monotonic', return_value=100.0):
+            result = self.processor.process_stream(
+                [{"role": "user", "content": "hi"}], Mock(return_value=True), Mock()
+            )
+
+        assert result["should_continue"] is False
+        printed = [c.args[0] for c in mock_print.call_args_list]
+        assert printed == ["first", "second"]
+
+    def test_stream_display_flushes_on_exception(self, monkeypatch):
+        monkeypatch.setenv("AICODER_STREAM_FLUSH_MS", "500")
+
+        def failing_stream():
+            yield {"choices": [{"delta": {"content": "first"}}], "usage": None}
+            yield {"choices": [{"delta": {"content": "second"}}], "usage": None}
+            raise RuntimeError("boom")
+
+        self.mock_streaming_client.stream_request.return_value = failing_stream()
+
+        with patch('builtins.print') as mock_print, \
+                patch('aicoder.core.stream_processor.time.monotonic', return_value=100.0):
+            result = self.processor.process_stream(
+                [{"role": "user", "content": "hi"}], Mock(return_value=True), Mock()
+            )
+
+        assert result["error"] == "boom"
+        printed = [c.args[0] for c in mock_print.call_args_list]
+        assert "first" in printed
+        assert "second" in printed
+
+    def test_stream_display_suppression_skips_colorizer_and_clears_buffer(
+            self, monkeypatch):
+        monkeypatch.setenv("AICODER_STREAM_FLUSH_MS", "500")
+        chunks = [
+            {"choices": [{"delta": {"content": "first"}}], "usage": None},
+            {"choices": [{"delta": {"content": "second"}}], "usage": None},
+            {"choices": [{"delta": {"content": "third"}}], "usage": None},
+        ]
+        self.mock_streaming_client.stream_request.return_value = iter(chunks)
+        self.processor.plugin_system = _FakePluginSystem(suppress_text="third")
+
+        with patch('builtins.print') as mock_print, \
+                patch('aicoder.core.stream_processor.time.monotonic', return_value=100.0):
+            result = self.processor.process_stream(
+                [{"role": "user", "content": "hi"}], Mock(return_value=True), Mock()
+            )
+
+        assert result["full_response"] == "firstsecondthird"
+        printed = [c.args[0] for c in mock_print.call_args_list]
+        assert printed == ["first"]
+        colorized = [c.args[0] for c in
+                     self.mock_streaming_client.process_with_colorization.call_args_list]
+        assert colorized == ["first", "second"]
+
+    def test_stream_display_flushes_before_tool_call_boundary(self, monkeypatch):
+        monkeypatch.setenv("AICODER_STREAM_FLUSH_MS", "500")
+        tool_call = {
+            "index": 0,
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "f", "arguments": "{}"},
+        }
+        chunks = [
+            {"choices": [{"delta": {"content": "first"}}], "usage": None},
+            {"choices": [{"delta": {"content": "second"}}], "usage": None},
+            {"choices": [{"delta": {"tool_calls": [tool_call]}}], "usage": None},
+            {"choices": [{"delta": {"content": "third"}}], "usage": None},
+        ]
+        self.mock_streaming_client.stream_request.return_value = iter(chunks)
+
+        with patch('builtins.print') as mock_print, \
+                patch('aicoder.core.stream_processor.time.monotonic', return_value=100.0):
+            self.processor.process_stream(
+                [{"role": "user", "content": "hi"}], Mock(return_value=True), Mock()
+            )
+
+        printed = [c.args[0] for c in mock_print.call_args_list]
+        assert printed == ["first", "second", "third"]
 
 class TestAccumulateToolCall:
     """Test accumulate_tool_call method."""

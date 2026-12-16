@@ -34,6 +34,9 @@ Env:
 - CACHE_COMPACT_SUMMARY_MAX_TOKENS  absolute ceiling of the summary size in
   tokens (default 10000, 0 = no ceiling; converted to chars at 4 chars/token).
   Stated in the compaction demand and enforced by truncation on a line boundary.
+- CACHE_COMPACT_STREAM_SUPPRESS  1 = hide live output after a genuine
+  [COMPACT_SUMMARY] tag (default 0 = stream it normally). Runtime toggle:
+  /cache-compact output on|off|status
 - CACHE_COMPACT_DEBUG=1     verbose log: injection events
 """
 
@@ -42,6 +45,7 @@ import re
 
 from aicoder.core.config import Config
 from aicoder.core.nudges import add_nudge, clear_nudges
+from aicoder.utils.bool_utils import env_bool
 from aicoder.utils.log import LogUtils
 
 SUMMARY_TAG = "[SUMMARY]"
@@ -418,12 +422,15 @@ def create_plugin(ctx):
         "threshold": int(os.environ.get("CACHE_COMPACT_THRESHOLD", "65")),
         "keep_percent": int(os.environ.get("CACHE_COMPACT_KEEP_PERCENT", "15")),
         "autofire_max": int(os.environ.get("CACHE_COMPACT_AUTOFIRE_MAX", "2")),
+        "stream_suppress": env_bool("CACHE_COMPACT_STREAM_SUPPRESS", False),
     }
 
     # auto_fires: immediate turns already fired in this compaction cycle
     # auto_active: the pending compaction turn was fired by us (no continuation)
     state = {"cont_prompt": False, "remind_count": 0,
-             "auto_fires": 0, "auto_active": False}
+             "auto_fires": 0, "auto_active": False,
+             "stream_suppressed": False, "stream_content": "",
+             "stream_chars": 0, "stream_last_status": 0}
 
     def _context_pct():
         current = app.stats.current_prompt_size or 0
@@ -616,6 +623,44 @@ def create_plugin(ctx):
             f"on its next turn."
         )
 
+    def _on_cache_compact_command(args: str) -> str:
+        """Control cache_compact live summary output at runtime."""
+        c = Config.colors
+        parts = (args or "").strip().lower().split()
+
+        def _output_state() -> str:
+            if cfg["stream_suppress"]:
+                return f"{c['dim']}off (summary output suppressed){c['reset']}"
+            return f"{c['brightGreen']}on (summary streams live){c['reset']}"
+
+        if not parts or parts[0] in ("status", "help"):
+            return (
+                f"{c['bold']}[cache-compact]{c['reset']} output: {_output_state()}\n"
+                f"Usage: /cache-compact output on|off|status"
+            )
+        if parts[0] == "output" and len(parts) == 1:
+            return f"{c['bold']}[cache-compact]{c['reset']} output: {_output_state()}"
+        if parts[0] == "output":
+            sub = parts[1]
+        else:
+            sub = parts[0]
+        if sub in ("on", "1", "true"):
+            cfg["stream_suppress"] = False
+            return (
+                f"{c['bold']}[cache-compact]{c['reset']} summary output: "
+                f"{_output_state()}"
+            )
+        if sub in ("off", "0", "false"):
+            cfg["stream_suppress"] = True
+            return (
+                f"{c['bold']}[cache-compact]{c['reset']} summary output: "
+                f"{_output_state()}"
+            )
+        return (
+            f"Unknown command: {args.strip()}\n"
+            f"Usage: /cache-compact output on|off|status"
+        )
+
     def _on_info(sub: str) -> None:
         if sub == "config":
             c = Config.colors
@@ -629,6 +674,44 @@ def create_plugin(ctx):
                     f"autofire: {cfg['autofire_max']}  mode: force  cmd: /ccr"
                 )
 
+    def _on_stream_start():
+        state["stream_suppressed"] = False
+        state["stream_content"] = ""
+        state["stream_chars"] = 0
+        state["stream_last_status"] = 0
+
+    def _print_stream_status(prefix):
+        chars = state["stream_chars"]
+        tokens = chars // 4
+        c = Config.colors
+        LogUtils.print(
+            f"\n{c['dim']}[cache_compact] {prefix}: {chars} chars "
+            f"(~{tokens} tokens){c['reset']}"
+        )
+
+    def _on_stream_display(channel, text):
+        """Hide live summary output after a genuine [COMPACT_SUMMARY] tag."""
+        if (cfg["threshold"] <= 0 or not cfg["stream_suppress"]
+                or channel != "content"):
+            return False
+        if state["stream_suppressed"]:
+            state["stream_chars"] += len(text)
+            if state["stream_chars"] - state["stream_last_status"] >= 16000:
+                state["stream_last_status"] = state["stream_chars"]
+                _print_stream_status("summary streaming")
+            return True
+        state["stream_content"] += text
+        if _find_compact_tag(state["stream_content"]) == -1:
+            return False
+        state["stream_suppressed"] = True
+        state["stream_chars"] = len(state["stream_content"])
+        state["stream_last_status"] = state["stream_chars"]
+        state["stream_content"] = ""
+        _print_stream_status("summary detected — live output suppressed")
+        return True
+
+    ctx.register_hook("on_stream_start", _on_stream_start)
+    ctx.register_hook("on_stream_display", _on_stream_display)
     ctx.register_hook("on_info", _on_info)
     ctx.register_hook("after_compaction", _on_after_compaction)
     ctx.register_hook("before_user_prompt", _on_before_user_prompt)
@@ -640,6 +723,11 @@ def create_plugin(ctx):
         "ccr",
         _on_ccr_command,
         "Request a compaction summary now (injects the forced instruction)",
+    )
+    ctx.register_command(
+        "cache-compact",
+        _on_cache_compact_command,
+        "Cache compaction controls: output on|off|status",
     )
 
     if Config.debug():

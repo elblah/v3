@@ -176,6 +176,28 @@ class TestConfigTimeouts:
         assert result >= 1
 
 
+class TestConfigStreamFlush:
+    """Tests for live stream display flush interval"""
+
+    def test_default_is_500ms(self, monkeypatch):
+        monkeypatch.delenv("AICODER_STREAM_FLUSH_MS", raising=False)
+        assert config.Config.stream_flush_ms() == 500
+
+    def test_env_override(self, monkeypatch):
+        monkeypatch.setenv("AICODER_STREAM_FLUSH_MS", "250")
+        assert config.Config.stream_flush_ms() == 250
+
+    def test_zero_and_negative_mean_immediate(self, monkeypatch):
+        monkeypatch.setenv("AICODER_STREAM_FLUSH_MS", "0")
+        assert config.Config.stream_flush_ms() == 0
+        monkeypatch.setenv("AICODER_STREAM_FLUSH_MS", "-5")
+        assert config.Config.stream_flush_ms() == 0
+
+    def test_invalid_value_falls_back_to_default(self, monkeypatch):
+        monkeypatch.setenv("AICODER_STREAM_FLUSH_MS", "not-a-number")
+        assert config.Config.stream_flush_ms() == 500
+
+
 class TestConfigContextSettings:
     """Tests for context configuration"""
 

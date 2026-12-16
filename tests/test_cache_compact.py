@@ -65,10 +65,14 @@ def make_ps():
     """Factory: fresh PluginSystem with cache_compact loaded."""
     from aicoder.core.config import Config  # noqa: F401 — freeze env at import
 
-    def _make(threshold="65", autofire_max="2"):
+    def _make(threshold="65", autofire_max="2", stream_suppress="1"):
         os.environ["CACHE_COMPACT_THRESHOLD"] = threshold
         os.environ.setdefault("CACHE_COMPACT_KEEP_PERCENT", "15")
         os.environ["CACHE_COMPACT_AUTOFIRE_MAX"] = autofire_max
+        if stream_suppress is None:
+            os.environ.pop("CACHE_COMPACT_STREAM_SUPPRESS", None)
+        else:
+            os.environ["CACHE_COMPACT_STREAM_SUPPRESS"] = stream_suppress
         os.environ["CONTEXT_SIZE"] = "128000"  # isolate from dev env (100000)
 
         from aicoder.core.plugin_system import PluginSystem
@@ -526,3 +530,93 @@ def test_autofire_disabled(make_ps):
     _prompt_available(ps)
     assert ps.app.next_prompt is None
     assert len(_reminders(ps)) == 1
+
+
+def _display(ps, text, channel="content"):
+    result = ps.ps.call_hooks("on_stream_display", channel, text)
+    return bool(result and result[0])
+
+
+def test_stream_display_suppresses_after_complete_tag(ps, capsys):
+    ps.ps.call_hooks("on_stream_start")
+    assert _display(ps, "intro\n") is False
+    assert _display(ps, "[COMPACT_SUMMARY]\nbody one") is True
+    assert _display(ps, " body two") is True
+    out = capsys.readouterr().out
+    assert "summary detected" in out
+    assert "suppressed" in out
+    assert "chars" in out
+
+
+def test_stream_display_detects_tag_split_across_chunks(ps):
+    ps.ps.call_hooks("on_stream_start")
+    assert _display(ps, "prefix\n[COMP") is False
+    assert _display(ps, "ACT_SUMMARY]\nrest") is True
+    assert _display(ps, "more") is True
+
+
+def test_stream_display_does_not_suppress_non_tag(ps):
+    ps.ps.call_hooks("on_stream_start")
+    text = "quoted '[COMPACT_SUMMARY]'\n**[COMPACT_SUMMARY]**\nprefix [COMPACT_SUMMARY]"
+    assert _display(ps, text) is False
+    assert _display(ps, "ordinary text") is False
+
+
+def test_stream_display_state_resets_on_stream_start(ps):
+    ps.ps.call_hooks("on_stream_start")
+    assert _display(ps, "[COMPACT_SUMMARY]\nbody") is True
+    ps.ps.call_hooks("on_stream_start")
+    assert _display(ps, "ordinary reply") is False
+
+
+def test_stream_display_disabled_when_plugin_threshold_zero(make_ps):
+    ps = make_ps(threshold="0")
+    ps.ps.call_hooks("on_stream_start")
+    assert _display(ps, "[COMPACT_SUMMARY]\nbody") is False
+
+
+def test_stream_display_can_be_disabled(make_ps):
+    ps = make_ps(stream_suppress="0")
+    ps.ps.call_hooks("on_stream_start")
+    assert _display(ps, "[COMPACT_SUMMARY]\nbody") is False
+
+
+def test_stream_display_defaults_to_on(make_ps):
+    """No env var: summary streams live (suppression off)."""
+    ps = make_ps(stream_suppress=None)
+    ps.ps.call_hooks("on_stream_start")
+    assert _display(ps, "[COMPACT_SUMMARY]\nbody") is False
+
+
+def _cache_compact_cmd(ps, args=""):
+    return ps.ps.commands["cache-compact"]["fn"](args)
+
+
+def test_cache_compact_command_toggles_output(ps):
+    ps.ps.call_hooks("on_stream_start")
+    assert _display(ps, "[COMPACT_SUMMARY]\nbody") is True
+    out = _cache_compact_cmd(ps, "output on")
+    assert "on" in out
+    ps.ps.call_hooks("on_stream_start")
+    assert _display(ps, "[COMPACT_SUMMARY]\nbody") is False
+    out = _cache_compact_cmd(ps, "output off")
+    assert "off" in out
+    ps.ps.call_hooks("on_stream_start")
+    assert _display(ps, "[COMPACT_SUMMARY]\nbody") is True
+    assert "off" in _cache_compact_cmd(ps, "status")
+
+
+def test_stream_display_reports_periodic_status(ps, capsys):
+    ps.ps.call_hooks("on_stream_start")
+    assert _display(ps, "[COMPACT_SUMMARY]\n" + "x" * 100) is True
+    capsys.readouterr()
+    assert _display(ps, "y" * 16000) is True
+    out = capsys.readouterr().out
+    assert "summary streaming" in out
+    assert "chars" in out
+    assert "tokens" in out
+
+
+def test_stream_display_ignores_reasoning_channel(ps):
+    ps.ps.call_hooks("on_stream_start")
+    assert _display(ps, "[COMPACT_SUMMARY]\nbody", channel="reasoning") is False

@@ -817,6 +817,22 @@ class Config:
         return env_bool("AICODER_STREAM", default=True)
 
     @staticmethod
+    def stream_flush_ms() -> int:
+        """Live stream display flush interval in milliseconds.
+
+        AICODER_STREAM_FLUSH_MS: default 500. 0 flushes every chunk immediately.
+        Negative values are treated as 0; invalid values fall back to 500.
+        """
+        raw = os.environ.get("AICODER_STREAM_FLUSH_MS", "").strip()
+        if not raw:
+            return 500
+        try:
+            value = int(raw)
+        except ValueError:
+            return 500
+        return max(0, value)
+
+    @staticmethod
     def temperature() -> float:
         """
         Get temperature setting

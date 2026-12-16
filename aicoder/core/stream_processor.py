@@ -30,6 +30,10 @@ class StreamProcessor:
         self._spin_active = False
         self._spin_idx = 0
         self._spin_ts = 0.0  # last redraw time (200ms throttle)
+        # Live display is buffered to avoid one write per SSE chunk.
+        self._pending_display = ""
+        self._last_display_flush = 0.0
+        self._display_flush_interval = 0.5
 
     def _spin_tick(self) -> None:
         """Advance spinner one frame, throttled to 200ms. Chunk-driven (no
@@ -71,6 +75,33 @@ class StreamProcessor:
         if results and any(results):
             self.stream_aborted = True
 
+    def _should_suppress_display(self, channel: str, text: str) -> bool:
+        """True when a plugin asks to hide this chunk from live display."""
+        if not self.plugin_system:
+            return False
+        results = self.plugin_system.call_hooks("on_stream_display", channel, text)
+        return bool(results and any(results))
+
+    def _flush_display(self, reset_timer: bool = False) -> None:
+        """Write buffered live display output, if any."""
+        if self._pending_display:
+            builtins.print(self._pending_display, end="", flush=True)
+            self._pending_display = ""
+            self._last_display_flush = 0.0 if reset_timer else time.monotonic()
+        elif reset_timer:
+            self._last_display_flush = 0.0
+
+    def _append_display(self, text: str) -> None:
+        """Buffer colored output and flush at most once per configured interval."""
+        if self._display_flush_interval <= 0:
+            builtins.print(text, end="", flush=True)
+            return
+        self._pending_display += text
+        now = time.monotonic()
+        if (self._last_display_flush == 0.0
+                or now - self._last_display_flush >= self._display_flush_interval):
+            self._flush_display()
+
     def process_stream(
         self,
         messages: List[Dict[str, Any]],
@@ -87,6 +118,9 @@ class StreamProcessor:
         detected_model = None
         finish_reason = None
         self.stream_aborted = False
+        self._pending_display = ""
+        self._last_display_flush = 0.0
+        self._display_flush_interval = Config.stream_flush_ms() / 1000.0
 
         # Debug: show thinking configuration at start of stream
         if Config.debug():
@@ -118,6 +152,7 @@ class StreamProcessor:
                 # Check if user interrupted
                 if not is_processing_callback():
                     self._spin_stop()
+                    self._flush_display()
                     LogUtils.print("\n[AI response interrupted]")
                     return {
                         "should_continue": False,
@@ -198,20 +233,27 @@ class StreamProcessor:
                         # Use flag instead of checking full_response to handle
                         # whitespace-only chunks that get lstripped to nothing
                         if not reasoning_printed and Config.show_reasoning() and accumulated_reasoning:
+                            self._flush_display()
                             builtins.print(f"\n{Config.colors['dim']}Reasoning: {accumulated_reasoning}{Config.colors['reset']}\n")
                             reasoning_printed = True
                         # Strip leading whitespace for cleaner output
                         if full_response == "":
                             content = content.lstrip()
                         full_response += content
-                        colored_content = self.streaming_client.process_with_colorization(content)
-                        builtins.print(colored_content, end="", flush=True)
+                        if self._should_suppress_display("content", content):
+                            # Drop buffered fragments so a suppressed summary
+                            # does not leave a partial tag on screen.
+                            self._pending_display = ""
+                        else:
+                            colored_content = self.streaming_client.process_with_colorization(content)
+                            self._append_display(colored_content)
                         self._emit_stream_text("content", content)
                         if self.stream_aborted:
                             break
 
                 # Tool calls
                 if "delta" in choice and choice["delta"].get("tool_calls"):
+                    self._flush_display(reset_timer=True)
                     for tool_call in choice["delta"]["tool_calls"]:
                         self._spin_tick()
                         process_chunk_callback(tool_call, accumulated_tool_calls)
@@ -226,6 +268,7 @@ class StreamProcessor:
                     finish_reason = choice["finish_reason"]
 
             self._spin_stop()
+            self._flush_display()
 
             if self.stream_aborted:
                 return {
@@ -252,6 +295,7 @@ class StreamProcessor:
 
         except Exception as e:
             self._spin_stop()
+            self._flush_display()
             LogUtils.error(f"[Streaming error: {e}]")
             return {
                 "should_continue": False,
