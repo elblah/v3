@@ -21,6 +21,8 @@ Commands:
   /autoexec show       - Show current autoexec contents
   /autoexec edit       - Open $EDITOR to edit .aicoder/autoexec
   /autoexec apply      - Re-read file and run all lines now (no restart)
+
+Aliases: /ae (= /autoexec), /aee (= edit), /aea (= apply)
 """
 import os
 from aicoder.core.config import Config
@@ -194,3 +196,9 @@ def create_plugin(ctx):
         return cmd_autoexec("edit")
 
     ctx.register_command("aee", cmd_aee, "Alias for /autoexec edit")
+
+    def cmd_aea(args: str) -> str:
+        """Alias for /autoexec apply"""
+        return cmd_autoexec("apply")
+
+    ctx.register_command("aea", cmd_aea, "Alias for /autoexec apply")
