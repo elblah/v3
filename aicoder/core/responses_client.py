@@ -268,7 +268,8 @@ class ResponsesClient:
                 request_data["tools"] = flat_tools
 
         # Reasoning effort is nested in the Responses API. Valid values:
-        # minimal/low/medium/high/xhigh. "none"/"max" are rejected -> omit.
+        # minimal/low/medium/high/xhigh, plus "max" on providers extending
+        # the spec enum (accepted verbatim) -> send it. "none" -> omit.
         # Thinking off: omit reasoning entirely (Responses has no "disabled"
         # equivalent to send; a bare request is unreasoned by default).
         effort = Config.reasoning_effort()
@@ -279,7 +280,7 @@ class ResponsesClient:
             # Required to receive encrypted reasoning items (store=false
             # continuity: items are replayed as input on the next request).
             request_data["include"] = ["reasoning.encrypted_content"]
-            if effort and effort.lower() not in ("none", "max"):
+            if effort and effort.lower() != "none":
                 request_data["reasoning"] = {"effort": effort.lower()}
 
         # Escape hatch for provider-specific fields. The chat-shape
