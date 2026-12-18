@@ -270,6 +270,10 @@ class MessageHistory:
         if message.get("reasoning_items"):
             assistant_message["reasoning_items"] = message.get("reasoning_items")
 
+        # Preserve chat-completions reasoning_details verbatim for replay
+        if message.get("reasoning_details"):
+            assistant_message["reasoning_details"] = message.get("reasoning_details")
+
         # Cache tokens immediately on creation (performance optimization)
         from .token_estimator import cache_message
         cache_message(assistant_message)

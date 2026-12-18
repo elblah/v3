@@ -155,6 +155,9 @@ class StreamProcessor:
         thinking_signature = ""
         # Responses-API encrypted reasoning items (replayed next turn)
         reasoning_items = []
+        # Chat-completions reasoning_details, verbatim (gateway requires
+        # exact echo incl. id/format/provider_metadata for replay)
+        reasoning_details = []
 
         # Plugins reset their per-response stream state here
         if self.plugin_system:
@@ -228,6 +231,18 @@ class StreamProcessor:
                     # Capture Responses-API encrypted reasoning items for replay
                     if delta.get("reasoning_items"):
                         reasoning_items.extend(delta["reasoning_items"])
+
+                    # Capture chat-completions reasoning_details verbatim.
+                    # Encrypted ones also feed reasoning_items (shared storage);
+                    # the verbatim list is what gets replayed on completions.
+                    for detail in delta.get("reasoning_details") or []:
+                        reasoning_details.append(detail)
+                        if detail.get("type") == "reasoning.encrypted" and detail.get("data"):
+                            reasoning_items.append({
+                                "type": "reasoning",
+                                "encrypted_content": detail["data"],
+                                "id": detail.get("id"),
+                            })
 
                     # Debug: log which reasoning field was detected
                     if Config.debug() and reasoning_field_name and accumulated_reasoning == reasoning:
@@ -332,6 +347,7 @@ class StreamProcessor:
             "reasoning_field": reasoning_field_name,
             "thinking_signature": thinking_signature,
             "reasoning_items": reasoning_items,
+            "reasoning_details": reasoning_details,
             "accumulated_tool_calls": accumulated_tool_calls,
             "finish_reason": finish_reason,
         }

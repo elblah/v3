@@ -364,6 +364,21 @@ class StreamingClient:
             if msg.get("tool_call_id"):
                 msg_dict["tool_call_id"] = msg["tool_call_id"]
 
+            # Replay reasoning_details verbatim (incl. id/format/provider_
+            # metadata): gateway rejects synthesized/minimal echoes with 400
+            # "requires matching provider_metadata". Exempt from clear_thinking
+            # — opaque continuity state, not display text.
+            details = msg.get("reasoning_details")
+            if not details:
+                details = [
+                    {"type": "reasoning.encrypted", "data": item["encrypted_content"],
+                     "id": item.get("id"), "format": "openai-responses-v1"}
+                    for item in msg.get("reasoning_items") or []
+                    if item.get("encrypted_content")
+                ]
+            if details:
+                msg_dict["reasoning_details"] = details
+
             # Preserve reasoning with the field name the current provider expects
             # clear_thinking=True strips reasoning from non-tool-call messages (save bandwidth)
             if Config.clear_thinking() is True and not msg.get("tool_calls"):
@@ -703,6 +718,7 @@ class StreamingClient:
                                 "reasoning": message.get("reasoning"),
                                 "thinking": message.get("thinking"),
                                 "reasoning_text": message.get("reasoning_text"),
+                                "reasoning_details": message.get("reasoning_details"),
                             },
                             "finish_reason": choice.get("finish_reason"),
                             "index": choice.get("index", 0),

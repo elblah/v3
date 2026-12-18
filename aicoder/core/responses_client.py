@@ -272,11 +272,15 @@ class ResponsesClient:
         # Thinking off: omit reasoning entirely (Responses has no "disabled"
         # equivalent to send; a bare request is unreasoned by default).
         effort = Config.reasoning_effort()
-        if effort and effort.lower() not in ("none", "max") and Config.thinking() != "off":
-            request_data["reasoning"] = {"effort": effort.lower()}
+        # Request encrypted reasoning whenever thinking is not off, even
+        # with no explicit effort: the model reasons by default, and without
+        # include[] those items never arrive, so continuity is silently lost.
+        if Config.thinking() != "off":
             # Required to receive encrypted reasoning items (store=false
             # continuity: items are replayed as input on the next request).
             request_data["include"] = ["reasoning.encrypted_content"]
+            if effort and effort.lower() not in ("none", "max"):
+                request_data["reasoning"] = {"effort": effort.lower()}
 
         # Escape hatch for provider-specific fields. The chat-shape
         # {"thinking": ...} block (from thinking_extra_body) has no
