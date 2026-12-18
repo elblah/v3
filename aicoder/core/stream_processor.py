@@ -318,12 +318,21 @@ class StreamProcessor:
                 builtins.print(f"\n{Config.colors['dim']}Reasoning: {self._transform_display(accumulated_reasoning)}{Config.colors['reset']}\n")
                 reasoning_printed = True
 
-            # Print reasoning detection status when DEBUG is on
+            # Print reasoning detection status when DEBUG is on. This reports
+            # what was RECEIVED, not what was requested: encrypted-only
+            # providers (reasoning_details/reasoning_items, no readable text
+            # field) reason fine but must not read as OFF.
             if Config.debug():
                 effort = Config.reasoning_effort()
                 effort_text = f" (effort: {effort})" if effort else ""
                 field_text = f" (field: {reasoning_field_name})" if reasoning_field_name else ""
-                LogUtils.print(f"Reasoning: {'ON' if reasoning_detected else 'OFF'}{effort_text}{field_text}")
+                if reasoning_detected:
+                    status = "ON"
+                elif reasoning_items or reasoning_details:
+                    status = "ON (encrypted only, no readable text)"
+                else:
+                    status = "OFF (none received)"
+                LogUtils.print(f"Reasoning: {status}{effort_text}{field_text}")
 
         except Exception as e:
             self._spin_stop()

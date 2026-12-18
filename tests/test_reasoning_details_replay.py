@@ -71,6 +71,37 @@ def test_stream_processor_keeps_nonencrypted_details():
     assert result["reasoning_details"] == [other]
 
 
+def test_debug_reasoning_status_encrypted_not_off(capsys):
+    """Debug line reports what was received: encrypted-only reasoning must
+    read ON (encrypted), not the misleading OFF (effort: ...)."""
+    chunks = [
+        _chunk({"reasoning_details": [DETAIL]}),
+        _chunk({"content": "5"}),
+    ]
+    proc, _ = _processor_with_chunks(chunks)
+    with patch("aicoder.core.stream_processor.Config.debug", return_value=True), \
+         patch("aicoder.core.stream_processor.Config.reasoning_effort", return_value="minimal"), \
+         patch("aicoder.core.stream_processor.Config.show_reasoning", return_value=False):
+        proc.process_stream(
+            [{"role": "user", "content": "ball?"}], lambda: True, lambda c: None
+        )
+    out = capsys.readouterr().out
+    assert "Reasoning: ON (encrypted only, no readable text) (effort: minimal)" in out
+
+
+def test_debug_reasoning_status_none_received(capsys):
+    chunks = [_chunk({"content": "5"})]
+    proc, _ = _processor_with_chunks(chunks)
+    with patch("aicoder.core.stream_processor.Config.debug", return_value=True), \
+         patch("aicoder.core.stream_processor.Config.reasoning_effort", return_value="minimal"), \
+         patch("aicoder.core.stream_processor.Config.show_reasoning", return_value=False):
+        proc.process_stream(
+            [{"role": "user", "content": "ball?"}], lambda: True, lambda c: None
+        )
+    out = capsys.readouterr().out
+    assert "Reasoning: OFF (none received) (effort: minimal)" in out
+
+
 def test_format_messages_replays_reasoning_details():
     client = StreamingClient.__new__(StreamingClient)
     msg = {
