@@ -22,6 +22,9 @@ LOG_MARKER_FILE = ".aicoder/tmux-log"
 LOG_DIR = ".aicoder/logs/tmux"
 # When set, this env var wins over both files and all /tmux wintitle subcommands
 OVERRIDE_ENV = "AICODER_TMUX_WINTITLE_OVERRIDE"
+# Startup directive: on/off/<custom name>, applied once at session init.
+# After that, normal file/subcommand control resumes (unlike OVERRIDE).
+WINTITLE_ENV = "AICODER_TMUX_WINTITLE"
 # Title is interpolated into a bash script (see _apply_title) — whitelist only
 WINTITLE_SAFE_CHARS = set(
     "abcdefghijklmnopqrstuvwxyz"
@@ -110,6 +113,24 @@ def create_plugin(ctx):
         LogUtils.warn(
             f"[tmux] {OVERRIDE_ENV} set but contains no safe chars — override ignored" )
 
+    _env_raw = os.environ.get(WINTITLE_ENV, "").strip()
+    _env_lower = _env_raw.lower()
+    env_action = None  # ("on"|"off"|"name", value)
+    if _env_raw:
+        if _env_lower in TRUTHY:
+            env_action = ("on", "")
+        elif _env_lower in FALSY:
+            env_action = ("off", "")
+        else:
+            _env_name = _safe_title(_env_raw)
+            if _env_name:
+                env_action = ("name", _env_name)
+            else:
+                LogUtils.warn(f"[tmux] {WINTITLE_ENV} set but contains no safe chars — ignored")
+    if env_action and override_active:
+        LogUtils.warn(f"[tmux] {WINTITLE_ENV} ignored while {OVERRIDE_ENV} is set")
+        env_action = None
+
     def _apply_title(name):
         """Rename window if single pane and name differs. Fully async.
 
@@ -159,6 +180,27 @@ def create_plugin(ctx):
             name = os.path.basename(os.path.abspath(os.getcwd()))
         _apply_title(name)
 
+    def _apply_wintitle_env():
+        """Apply AICODER_TMUX_WINTITLE once at startup: on/off/custom name."""
+        active = _wintitle_filepath()
+        disabled = _wintitle_filepath_disabled()
+        kind, value = env_action
+        if kind == "on":
+            if os.path.isfile(disabled):
+                os.rename(disabled, active)
+            if not os.path.isfile(active):
+                _write_title_file(active, os.path.basename(os.path.abspath(os.getcwd())))
+            _set_wintitle_from_file()
+        elif kind == "off":
+            if os.path.isfile(active):
+                os.rename(active, disabled)
+            _apply_title(os.path.basename(os.path.abspath(os.getcwd())))
+        else:
+            if os.path.isfile(disabled):
+                os.rename(disabled, active)
+            _write_title_file(active, value)
+            _apply_title(value)
+
     # Background-job count suffix in wintitle. The bg_jobs plugin emits
     # on_bg_jobs_changed(new_count) whenever the running-job count changes;
     # we own the title and translate events into renames here.
@@ -205,6 +247,9 @@ def create_plugin(ctx):
             if override_active:
                 out += (f"\nOverride: '{override_name}' via {OVERRIDE_ENV} "
                         "(subcommands disabled while set)")
+            elif env_action:
+                out += (f"\nEnv: '{_env_raw}' via {WINTITLE_ENV} "
+                        "(applied at startup)")
             return out
 
         if override_active:
@@ -420,6 +465,7 @@ def create_plugin(ctx):
                 "  log off                  - Stop capture, close the pipe\n"
                 f"  note: log is opt-in per project via {LOG_MARKER_FILE}\n"
                 f"  note: {OVERRIDE_ENV} env var, when set, overrides all of the above\n"
+                f"  note: {WINTITLE_ENV}=on|off|<name> applies once at startup, then files/subcommands resume\n"
                 "  help                     - Show this help"
             )
         else:
@@ -435,6 +481,9 @@ def create_plugin(ctx):
         LogUtils.info(f"[tmux] wintitle override active: '{override_name}'")
         ctx.register_hook("after_session_initialized",
                           lambda *_: _apply_title(override_name))
+    elif env_action:
+        LogUtils.info(f"[tmux] wintitle env directive: '{_env_raw}' via {WINTITLE_ENV}")
+        ctx.register_hook("after_session_initialized", lambda *_: _apply_wintitle_env())
     else:
         if os.path.isfile(_wintitle_filepath()) or os.path.isfile(_wintitle_filepath_disabled()):
             LogUtils.info("[tmux] wintitle file exists, will apply on session init")

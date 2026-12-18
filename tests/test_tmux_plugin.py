@@ -170,7 +170,7 @@ class LoadCtx(FakeCtx):
         self.hooks.setdefault(event, []).append(handler)
 
 
-def _load(tmp_path, monkeypatch, override=None):
+def _load(tmp_path, monkeypatch, override=None, wintitle_env=None):
     """Load plugin in isolated cwd with (optionally) the override env set."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TMUX", "/tmp/tmux-sock,1,1")
@@ -179,6 +179,10 @@ def _load(tmp_path, monkeypatch, override=None):
         monkeypatch.delenv(tmux.OVERRIDE_ENV, raising=False)
     else:
         monkeypatch.setenv(tmux.OVERRIDE_ENV, override)
+    if wintitle_env is None:
+        monkeypatch.delenv(tmux.WINTITLE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(tmux.WINTITLE_ENV, wintitle_env)
     monkeypatch.setattr(tmux, "_MARKER_LOADED", False)
     ctx = LoadCtx()
     assert tmux.create_plugin(ctx) == {"name": "tmux"}
@@ -253,6 +257,74 @@ def test_no_override_keeps_file_control(tmp_path, monkeypatch):
 def test_invalid_override_value_falls_back(tmp_path, monkeypatch):
     """Override with only unsafe chars: warned, ignored; file control intact."""
     ctx = _load(tmp_path, monkeypatch, override="!!!")
+    popen = MagicMock()
+    with patch.object(tmux.subprocess, "Popen", popen):
+        _startup(ctx)
+    popen.assert_not_called()
+    with patch.object(tmux.subprocess, "Popen"):
+        out = ctx.commands["tmux"]("wintitle myname")
+    assert "myname" in out
+
+
+# ---- wintitle: AICODER_TMUX_WINTITLE (startup directive) ----
+
+
+def test_wintitle_env_on_restores_disabled(tmp_path, monkeypatch):
+    aic = tmp_path / ".aicoder"; aic.mkdir()
+    (aic / "_tmux-wintitle").write_text("saved name\n")
+    ctx = _load(tmp_path, monkeypatch, wintitle_env="on")
+    popen = MagicMock()
+    with patch.object(tmux.subprocess, "Popen", popen):
+        _startup(ctx)
+    assert (aic / "tmux-wintitle").read_text().strip() == "saved name"
+    assert not (aic / "_tmux-wintitle").exists()
+    assert 'rename-window -t %7 "saved name"' in popen.call_args[0][0]
+
+
+def test_wintitle_env_on_no_files_creates_basename(tmp_path, monkeypatch):
+    ctx = _load(tmp_path, monkeypatch, wintitle_env="on")
+    popen = MagicMock()
+    with patch.object(tmux.subprocess, "Popen", popen):
+        _startup(ctx)
+    assert (tmp_path / ".aicoder" / "tmux-wintitle").read_text().strip() == tmp_path.name
+    assert f'rename-window -t %7 "{tmp_path.name}"' in popen.call_args[0][0]
+
+
+def test_wintitle_env_off_disables(tmp_path, monkeypatch):
+    aic = tmp_path / ".aicoder"; aic.mkdir()
+    (aic / "tmux-wintitle").write_text("old\n")
+    ctx = _load(tmp_path, monkeypatch, wintitle_env="off")
+    popen = MagicMock()
+    with patch.object(tmux.subprocess, "Popen", popen):
+        _startup(ctx)
+    assert (aic / "_tmux-wintitle").read_text().strip() == "old"
+    assert not (aic / "tmux-wintitle").exists()
+    assert f'rename-window -t %7 "{tmp_path.name}"' in popen.call_args[0][0]
+
+
+def test_wintitle_env_name_and_subcommands_still_work(tmp_path, monkeypatch):
+    ctx = _load(tmp_path, monkeypatch, wintitle_env="ipcam")
+    popen = MagicMock()
+    with patch.object(tmux.subprocess, "Popen", popen):
+        _startup(ctx)
+    assert (tmp_path / ".aicoder" / "tmux-wintitle").read_text().strip() == "ipcam"
+    assert 'rename-window -t %7 "ipcam"' in popen.call_args[0][0]
+    with patch.object(tmux.subprocess, "Popen"):
+        out = ctx.commands["tmux"]("wintitle other")
+    assert "other" in out
+
+
+def test_wintitle_env_ignored_when_override_set(tmp_path, monkeypatch):
+    ctx = _load(tmp_path, monkeypatch, override="ovr", wintitle_env="ipcam")
+    popen = MagicMock()
+    with patch.object(tmux.subprocess, "Popen", popen):
+        _startup(ctx)
+    assert 'rename-window -t %7 "ovr"' in popen.call_args[0][0]
+    assert not (tmp_path / ".aicoder" / "tmux-wintitle").exists()
+
+
+def test_wintitle_env_invalid_ignored(tmp_path, monkeypatch):
+    ctx = _load(tmp_path, monkeypatch, wintitle_env="!!!")
     popen = MagicMock()
     with patch.object(tmux.subprocess, "Popen", popen):
         _startup(ctx)
