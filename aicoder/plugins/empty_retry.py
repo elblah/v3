@@ -1,8 +1,10 @@
 """
-Empty Retry Plugin - Detects empty AI responses and retries forever with delay
+Empty Retry Plugin - Detects empty AI responses and retries with delay
 
 When AI returns empty message (no content, no tool calls), automatically
-retries with a nudge after a 10-second delay.
+retries with a nudge after a 10-second delay. Retries are bounded:
+after AICODER_EMPTY_RETRY_MAX (default 5) consecutive empty replies the
+plugin gives up and returns control to the user (0 = unlimited).
 """
 
 import os
@@ -20,6 +22,8 @@ class EmptyRetryService:
     _enabled: bool = True
     _delay_seconds: int = 10
     _retry_count: int = 0
+    # Max automatic retries for consecutive empty replies (0 = unlimited).
+    _max_retries: int = 5
 
     # Message priority: custom > env > default
     _custom_message: Optional[str] = None
@@ -56,8 +60,17 @@ class EmptyRetryService:
         return cls._retry_count
 
     @classmethod
-    def increment_retry(cls) -> None:
+    def increment_retry(cls) -> int:
         cls._retry_count += 1
+        return cls._retry_count
+
+    @classmethod
+    def get_max_retries(cls) -> int:
+        return cls._max_retries
+
+    @classmethod
+    def set_max_retries(cls, max_retries: int) -> None:
+        cls._max_retries = max(0, max_retries)
 
     @classmethod
     def reset_retry(cls) -> None:
@@ -108,6 +121,7 @@ Usage:
   /empty-retry on       Enable auto-retry
   /empty-retry off      Disable auto-retry
   /empty-retry delay N  Set delay in seconds (default: 10)
+  /empty-retry max N    Max consecutive automatic retries (default: 5, 0 = unlimited)
   /empty-retry status   Show current settings
   /empty-retry message              Show current retry message
   /empty-retry message "text..."    Set custom retry message
@@ -116,7 +130,9 @@ Usage:
 How it works:
   When AI returns empty response (no text, no tool calls), the plugin
   automatically waits 10 seconds and retries with a nudge message.
-  This continues forever until AI responds or you disable it.
+  After the max number of consecutive empty replies (default 5) it gives
+  up and returns control to you — use /r to retry manually. A successful
+  reply resets the counter.
 """
 
     def handle_r(self, args_str: str) -> str:
@@ -148,7 +164,18 @@ How it works:
             status = "enabled" if EmptyRetryService.is_enabled() else "disabled"
             delay = EmptyRetryService.get_delay()
             count = EmptyRetryService.get_retry_count()
-            return f"Empty retry: {status}, delay: {delay}s, retries so far: {count}"
+            max_retries = EmptyRetryService.get_max_retries()
+            return f"Empty retry: {status}, delay: {delay}s, max: {max_retries}, retries so far: {count}"
+
+        if args[0] == "max":
+            if len(args) < 2:
+                return f"Empty retry max: {EmptyRetryService.get_max_retries()} (0 = unlimited)"
+            try:
+                max_retries = int(args[1])
+                EmptyRetryService.set_max_retries(max_retries)
+                return f"Empty retry max set to {EmptyRetryService.get_max_retries()} (0 = unlimited)."
+            except ValueError:
+                return f"Error: Invalid max value '{args[1]}'"
 
         if args[0] == "delay" and len(args) >= 2:
             try:
@@ -180,7 +207,7 @@ How it works:
             EmptyRetryService.set_custom_message(message_text)
             return f"Retry message set to: \"{message_text}\""
 
-        return f"Unknown command: {args[0]}. Use 'on', 'off', 'delay N', 'message', or 'status'."
+        return f"Unknown command: {args[0]}. Use 'on', 'off', 'delay N', 'max N', 'message', or 'status'."
 
     def handle_hook(self, has_tool_calls: bool) -> Optional[str]:
         """Called after_ai_processing for valid responses."""
@@ -199,7 +226,7 @@ How it works:
         if self.app.has_next_prompt():
             return None
 
-        EmptyRetryService.increment_retry()
+        count = EmptyRetryService.increment_retry()
         # Inform other plugins about the empty reply (with reasoning fields so
         # e.g. compaction plugins can recognize a summary tag that only made
         # it into the hidden reasoning). A truthy return means a plugin took
@@ -212,9 +239,23 @@ How it works:
         )
         taken_over = bool(hook_results) and any(hook_results)
 
+        # Bounded retries: a model stuck returning empty replies (e.g.
+        # reasoning-only at minimal effort) must not loop forever burning
+        # requests. Hooks above already fired, so a compaction plugin could
+        # still promote a hidden summary into history; we just stop the
+        # automatic retry chain and hand control back to the user.
+        max_retries = EmptyRetryService.get_max_retries()
+        if max_retries > 0 and count > max_retries:
+            LogUtils.error(
+                f"[EMPTY-RETRY] Giving up after {max_retries} automatic retries "
+                f"({count} empty replies in a row). Use /r to retry manually."
+            )
+            EmptyRetryService.reset_retry()
+            self.ctx.app.session_manager._retry_empty_content = False
+            return None  # No nudge, no flag: turn ends, prompt returns to user
+
         retry_msg = EmptyRetryService.get_message()
         delay = EmptyRetryService.get_delay()
-        count = EmptyRetryService.get_retry_count()
 
         # Dedup: if last user msg already has nudge, retry without adding another
         messages = self.ctx.app.message_history.messages
@@ -263,6 +304,16 @@ def create_plugin(ctx):
         except ValueError:
             if Config.debug():
                 LogUtils.print(f"    - Invalid AICODER_EMPTY_RETRY_DELAY: '{env_delay}'")
+
+    env_max = os.environ.get("AICODER_EMPTY_RETRY_MAX")
+    if env_max:
+        try:
+            EmptyRetryService.set_max_retries(int(env_max))
+            if Config.debug():
+                LogUtils.print(f"    - Env var max retries loaded: {env_max}")
+        except ValueError:
+            if Config.debug():
+                LogUtils.print(f"    - Invalid AICODER_EMPTY_RETRY_MAX: '{env_max}'")
 
     # Register commands
     ctx.register_command("/r", lambda args: cmd.handle_r(args))

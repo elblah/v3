@@ -1,4 +1,6 @@
 export AICODER_EMPTY_RETRY_DELAY=2
+# Max consecutive automatic empty-reply retries before giving up (0 = unlimited, default 5)
+export AICODER_EMPTY_RETRY_MAX=5
 
 if false && command -v rtk; then
     # rtk-ai/rtk: CLI proxy that reduces LLM token consumption by 60-90% on common dev commands

@@ -83,6 +83,7 @@ class EmptyRetryHookTests(unittest.TestCase):
     def setUp(self):
         EmptyRetryService.set_enabled(True)
         EmptyRetryService.set_delay(1)
+        EmptyRetryService.set_max_retries(5)
         EmptyRetryService.reset_retry()
         EmptyRetryService.set_custom_message(None)
         EmptyRetryService.set_env_message(None)
@@ -146,6 +147,74 @@ class EmptyRetryHookTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertTrue(app.session_manager._retry_empty_content)
         self.assertEqual(len(app.message_history.messages), 1)
+
+    def test_gives_up_after_max_consecutive_empties(self):
+        """Bounded retries: after max automatic retries the plugin stops —
+        returns None, no direct-retry flag, counter reset for the next turn.
+        (Live bug: model stuck empty looped 24+ times until ^C.)"""
+        EmptyRetryService.set_max_retries(2)
+        app, ctx, cmd = make_env([])
+        msg = EmptyRetryService.get_message()
+
+        self.assertEqual(cmd.handle_empty(reasoning_content=None), msg)  # retry 1
+        self.assertEqual(cmd.handle_empty(reasoning_content=None), msg)  # retry 2
+
+        result = cmd.handle_empty(reasoning_content=None)  # would be retry 3: give up
+        self.assertIsNone(result)
+        self.assertFalse(app.session_manager._retry_empty_content)
+        self.assertEqual(EmptyRetryService.get_retry_count(), 0)
+
+    def test_counter_fresh_after_give_up(self):
+        """Giving up resets the counter, so a later empty episode retries
+        again instead of instantly giving up."""
+        EmptyRetryService.set_max_retries(1)
+        app, ctx, cmd = make_env([])
+        msg = EmptyRetryService.get_message()
+
+        cmd.handle_empty(reasoning_content=None)  # retry 1
+        self.assertIsNone(cmd.handle_empty(reasoning_content=None))  # give up
+        self.assertEqual(cmd.handle_empty(reasoning_content=None), msg)  # fresh retry
+
+    def test_takeover_retries_also_capped(self):
+        """Hook-takeover direct retries count toward the same cap; past it,
+        the flag must not be set (session manager would keep recursing)."""
+        EmptyRetryService.set_max_retries(1)
+        app, ctx, cmd = make_env([True])
+
+        result = cmd.handle_empty(reasoning_content="t\n[COMPACT_SUMMARY]")
+        self.assertIsNone(result)
+        self.assertTrue(app.session_manager._retry_empty_content)
+
+        # Session manager consumed the flag, model replied empty again.
+        app.session_manager._retry_empty_content = False
+        result = cmd.handle_empty(reasoning_content="t\n[COMPACT_SUMMARY]")
+        self.assertIsNone(result)
+        self.assertFalse(app.session_manager._retry_empty_content)
+
+    def test_max_zero_means_unlimited(self):
+        """AICODER_EMPTY_RETRY_MAX=0 restores the old forever behavior."""
+        EmptyRetryService.set_max_retries(0)
+        app, ctx, cmd = make_env([])
+        msg = EmptyRetryService.get_message()
+        for _ in range(3):
+            self.assertEqual(cmd.handle_empty(reasoning_content=None), msg)
+
+    def test_max_command_and_status(self):
+        app, ctx, cmd = make_env([])
+        out = cmd.handle_empty_retry("max 3")
+        self.assertIn("3", out)
+        self.assertEqual(EmptyRetryService.get_max_retries(), 3)
+        self.assertIn("max: 3", cmd.handle_empty_retry("status"))
+        self.assertIn("Error", cmd.handle_empty_retry("max nope"))
+        self.assertEqual(EmptyRetryService.get_max_retries(), 3)
+
+    def test_env_max_loaded_at_plugin_load(self):
+        os.environ["AICODER_EMPTY_RETRY_MAX"] = "7"
+        try:
+            make_env([])
+            self.assertEqual(EmptyRetryService.get_max_retries(), 7)
+        finally:
+            del os.environ["AICODER_EMPTY_RETRY_MAX"]
 
 
 if __name__ == "__main__":
