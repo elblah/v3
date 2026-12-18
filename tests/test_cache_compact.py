@@ -620,3 +620,19 @@ def test_stream_display_reports_periodic_status(ps, capsys):
 def test_stream_display_ignores_reasoning_channel(ps):
     ps.ps.call_hooks("on_stream_start")
     assert _display(ps, "[COMPACT_SUMMARY]\nbody", channel="reasoning") is False
+
+
+def test_cache_compact_summary_prints_last(ps):
+    assert "no summary" in _cache_compact_cmd(ps, "summary")
+    ps.app.message_history.messages.append(
+        {"role": "assistant", "content": "[SUMMARY]\nold summary"}
+    )
+    ps.app.message_history.messages.append(
+        {"role": "user", "content": "hello"}
+    )
+    ps.app.message_history.messages.append(
+        {"role": "assistant", "content": "[SUMMARY]\nlast summary body"}
+    )
+    out = _cache_compact_cmd(ps, "summary")
+    assert "last summary body" in out
+    assert "old summary" not in out

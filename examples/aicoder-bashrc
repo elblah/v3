@@ -57,8 +57,8 @@ export CONTEXT_SIZE=100000
 # Set cache compact threshold at 65% (efficient token compaction)
 export CACHE_COMPACT_THRESHOLD=65
 export CACHE_COMPACT_KEEP_PERCENT=10
-# 0 = stream summary live (default code value), 1 = suppress after [COMPACT_SUMMARY]
-export CACHE_COMPACT_STREAM_SUPPRESS=0
+# 0 = stream summary live, 1 = suppress after [COMPACT_SUMMARY] (code default 0, disabled here)
+export CACHE_COMPACT_STREAM_SUPPRESS=1
 # Runtime toggle too: /cache-compact output on|off|status
 #export CACHE_COMPACT_DEBUG=1
 

@@ -36,7 +36,7 @@ Env:
   Stated in the compaction demand and enforced by truncation on a line boundary.
 - CACHE_COMPACT_STREAM_SUPPRESS  1 = hide live output after a genuine
   [COMPACT_SUMMARY] tag (default 0 = stream it normally). Runtime toggle:
-  /cache-compact output on|off|status
+  /cache-compact output on|off|status; /cache-compact summary prints the last one
 - CACHE_COMPACT_DEBUG=1     verbose log: injection events
 """
 
@@ -636,7 +636,25 @@ def create_plugin(ctx):
         if not parts or parts[0] in ("status", "help"):
             return (
                 f"{c['bold']}[cache-compact]{c['reset']} output: {_output_state()}\n"
-                f"Usage: /cache-compact output on|off|status"
+                f"Usage: /cache-compact output on|off|status | summary"
+            )
+        if parts[0] == "summary":
+            try:
+                msgs = app.message_history.get_messages()
+            except Exception:
+                msgs = []
+            for msg in reversed(msgs or []):
+                if msg.get("role") != "assistant":
+                    continue
+                text = _content_str(msg.get("content", "")).strip()
+                if text.startswith(SUMMARY_TAG) or text.startswith(COMPACT_TAG):
+                    return (
+                        f"{c['bold']}[cache-compact] last summary{c['reset']}\n"
+                        f"{text}"
+                    )
+            return (
+                f"{c['brightYellow']}[cache-compact] no summary in history "
+                f"(no compaction yet).{c['reset']}"
             )
         if parts[0] == "output" and len(parts) == 1:
             return f"{c['bold']}[cache-compact]{c['reset']} output: {_output_state()}"
@@ -658,7 +676,7 @@ def create_plugin(ctx):
             )
         return (
             f"Unknown command: {args.strip()}\n"
-            f"Usage: /cache-compact output on|off|status"
+            f"Usage: /cache-compact output on|off|status | summary"
         )
 
     def _on_info(sub: str) -> None:
@@ -727,7 +745,7 @@ def create_plugin(ctx):
     ctx.register_command(
         "cache-compact",
         _on_cache_compact_command,
-        "Cache compaction controls: output on|off|status",
+        "Cache compaction controls: output on|off|status | summary (print last summary)",
     )
 
     if Config.debug():
