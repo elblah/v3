@@ -51,6 +51,10 @@ class ThinkingCommand(BaseCommand):
                 self._show_clear_thinking(current_clear_thinking)
             return CommandResult(should_quit=False, run_api_call=False)
 
+        if action == "discard":
+            self._discard_reasoning()
+            return CommandResult(should_quit=False, run_api_call=False)
+
         if action == "default":
             if current_mode == "default":
                 LogUtils.warn("[*] Thinking is already set to default")
@@ -141,7 +145,7 @@ class ThinkingCommand(BaseCommand):
         else:
             LogUtils.info('With extra_body: {"thinking": {"type": "disabled"}}')
 
-        LogUtils.dim("Use: /thinking [default|on|off] [effort <level>] [clear <true|false>]")
+        LogUtils.dim("Use: /thinking [default|on|off] [effort <level>] [clear <true|false>] [discard]")
 
     def _show_effort(self, effort: Optional[str]) -> None:
         """Show current reasoning effort level"""
@@ -212,6 +216,56 @@ class ThinkingCommand(BaseCommand):
             LogUtils.success("[*] Reasoning strip disabled")
             LogUtils.info("All reasoning preserved across turns (recommended for coding)")
 
+    def _discard_reasoning(self) -> None:
+        """Remove every stored reasoning attribute from all history messages.
+
+        Reasoning blobs (text fields, encrypted items/details, thinking
+        signatures) are opaque and bound to the model/connection that produced
+        them: replaying them after a model switch is rejected by the endpoint.
+        Dropping the attributes lets the same session continue on another
+        model. History is re-set afterwards so the token cache is refreshed
+        and the session file on disk is rewritten from live memory.
+        """
+        history = self.context.message_history
+        if history is None:
+            LogUtils.error("[*] No message history available")
+            return
+
+        fields = list(Config.get_possible_reasoning_fields())
+        explicit_field = Config.get_reasoning_field()
+        if explicit_field:
+            fields.append(explicit_field)
+        # Encrypted reasoning artifacts and signatures are stored under their
+        # own keys, not under the provider-agnostic text field list.
+        fields.extend(("reasoning_items", "reasoning_details", "thinking_signature"))
+        seen = set()
+        fields = [f for f in fields if f and not (f in seen or seen.add(f))]
+
+        messages = history.get_messages()
+        removed: dict = {}
+        touched = 0
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            hit = False
+            for field in fields:
+                if field in msg:
+                    msg.pop(field, None)
+                    removed[field] = removed.get(field, 0) + 1
+                    hit = True
+            if hit:
+                touched += 1
+
+        if not removed:
+            LogUtils.info("No reasoning attributes found in history")
+            return
+
+        history.set_messages(messages)
+
+        parts = ", ".join(f"{name} x{count}" for name, count in sorted(removed.items()))
+        LogUtils.success(f"[*] Discarded reasoning from {touched} message(s): {parts}")
+        LogUtils.dim("History cleaned - safe to switch this session to another model")
+
     def _show_help(self) -> None:
         """Show help for thinking command"""
         valid_values = Config._get_valid_reasoning_efforts()
@@ -222,6 +276,7 @@ class ThinkingCommand(BaseCommand):
   /thinking effort                Show current effort level
   /thinking                       Show current status
   /thinking toggle                Toggle between on/off
+  /thinking discard               Strip all reasoning attributes from history (for switching models)
 
 Examples:
   /thinking on                    Enable thinking with preserved reasoning (default for coding)
@@ -234,6 +289,7 @@ Examples:
                                  the lower of the two middles, e.g. medium for low,medium,high,xhigh)
   /thinking effort ++             Step up one level from current
   /thinking effort --             Step down one level from current
+  /thinking discard               Remove stored reasoning so another model accepts the history
 
 Environment Variables:
   THINKING=<mode>                  Set default thinking mode (default|on|off)
