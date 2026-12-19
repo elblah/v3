@@ -242,6 +242,7 @@ class StreamProcessor:
                                 "type": "reasoning",
                                 "encrypted_content": detail["data"],
                                 "id": detail.get("id"),
+                                "summary": [],
                             })
 
                     # Debug: log which reasoning field was detected

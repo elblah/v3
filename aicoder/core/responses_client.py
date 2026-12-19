@@ -235,7 +235,11 @@ class ResponsesClient:
                 # verbatim). They must precede the content/function_call items
                 # they were produced with.
                 for ritem in msg.get("reasoning_items") or []:
-                    input_items.append(ritem)
+                    # Normalize: gateway requires `summary` on reasoning items
+                    # (synthetic/stored items may lack it -> HTTP 400).
+                    item = {k: v for k, v in ritem.items() if v is not None}
+                    item.setdefault("summary", [])
+                    input_items.append(item)
                 if msg.get("content"):
                     input_items.append({"role": "assistant", "content": msg.get("content")})
                 for tc in msg.get("tool_calls") or []:
