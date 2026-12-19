@@ -184,6 +184,19 @@ class ResponsesClient:
                 if url:
                     parts.append({"type": "input_image", "image_url": url})
                     has_media = True
+            elif btype == "video_url":
+                video_url = block.get("video_url") or {}
+                url = video_url.get("url", "") if isinstance(video_url, dict) else str(video_url)
+                if url:
+                    parts.append({"type": "input_video", "video_url": url})
+                    has_media = True
+            elif btype == "input_video":
+                url = block.get("video_url") or ""
+                if isinstance(url, dict):
+                    url = url.get("url", "")
+                if url:
+                    parts.append({"type": "input_video", "video_url": url})
+                    has_media = True
             elif btype == "input_audio":
                 audio = block.get("input_audio") or {}
                 data = audio.get("data", "")

@@ -48,6 +48,25 @@ SUPPORTED_FORMATS = {
 }
 
 
+# Supported video formats (sent as video_url parts; some gateways/models
+# also receive the audio track muxed into the container)
+VIDEO_FORMATS = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+}
+
+
+def is_supported_video(file_path: str) -> bool:
+    ext = os.path.splitext(file_path)[1].lower()
+    return ext in VIDEO_FORMATS
+
+
+def get_video_mime_type(file_path: str) -> Optional[str]:
+    ext = os.path.splitext(file_path)[1].lower()
+    return VIDEO_FORMATS.get(ext)
+
+
 def get_mime_type(file_path: str) -> Optional[str]:
     """Get MIME type for an image file."""
     mime_type, _ = _get_mime_types().guess_type(file_path)
@@ -410,6 +429,34 @@ def create_image_content_part(file_path: str) -> Dict[str, Any]:
     }
 
 
+def _get_video_max_bytes() -> int:
+    try:
+        mb = float(os.environ.get("AICODER_VIDEO_MAX_MB", "25"))
+    except ValueError:
+        mb = 25.0
+    return int(mb * 1024 * 1024)
+
+
+def create_video_content_part(file_path: str) -> Dict[str, Any]:
+    """Create a video_url content part (OpenAI/OpenRouter-style data URI)."""
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"Video not found: {file_path}")
+    if not is_supported_video(file_path):
+        raise ValueError(f"Unsupported video format: {file_path}")
+    if os.path.getsize(file_path) > _get_video_max_bytes():
+        raise ValueError(f"Video too large: {file_path}")
+    return {
+        "type": "video_url",
+        "video_url": {"url": f"data:{get_video_mime_type(file_path)};base64,{encode_image(file_path)}"},
+    }
+
+
+def parse_video_references(text: str) -> tuple[str, List[str]]:
+    pattern = r"@(\S+\.(?:mp4|webm|mov))"
+    paths = [m.group(1).strip() for m in re.finditer(pattern, text)]
+    return re.sub(pattern, "", text).strip(), paths
+
+
 def parse_image_references(text: str) -> tuple[str, List[str]]:
     """
     Parse user input for @/path/to/image references.
@@ -431,7 +478,7 @@ def parse_image_references(text: str) -> tuple[str, List[str]]:
     return cleaned, image_paths
 
 
-def create_user_message(text: str, image_paths: List[str]) -> Dict[str, Any]:
+def create_user_message(text: str, image_paths: List[str], video_paths: Optional[List[str]] = None) -> Dict[str, Any]:
     """
     Create a multimodal user message with text and images.
 
@@ -459,6 +506,14 @@ def create_user_message(text: str, image_paths: List[str]) -> Dict[str, Any]:
                 {"type": "text", "text": f"[Error loading image {path}: {e}]"}
             )
 
+    for path in video_paths or []:
+        try:
+            content_parts.append(create_video_content_part(path))
+        except Exception as e:
+            content_parts.append(
+                {"type": "text", "text": f"[Error loading video {path}: {e}]"}
+            )
+
     return {"role": "user", "content": content_parts}
 
 
@@ -470,21 +525,23 @@ def transform_user_input(user_input: str, app) -> Optional[Dict[str, Any]]:
     If no images, returns None (let core handle normally).
     """
     clean_text, image_paths = parse_image_references(user_input)
+    clean_text, video_paths = parse_video_references(clean_text)
 
-    if not image_paths:
-        return None  # No images, use normal processing
+    if not image_paths and not video_paths:
+        return None  # No media, use normal processing
 
     # Validate images exist
     valid_images = [p for p in image_paths if os.path.exists(p)]
-    missing = [p for p in image_paths if not os.path.exists(p)]
+    valid_videos = [p for p in video_paths if os.path.exists(p)]
+    missing = [p for p in image_paths + video_paths if not os.path.exists(p)]
 
-    if not valid_images and missing:
-        # Only missing images - return error as text
-        error_msgs = " ".join(f"[Image not found: {p}]" for p in missing)
+    if not valid_images and not valid_videos and missing:
+        # Only missing media - return error as text
+        error_msgs = " ".join(f"[Media not found: {p}]" for p in missing)
         return {"role": "user", "content": f"{clean_text} {error_msgs}".strip()}
 
     # Create multimodal message
-    message = create_user_message(clean_text, valid_images)
+    message = create_user_message(clean_text, valid_images, valid_videos)
 
     # Add missing image errors if any
     if missing:

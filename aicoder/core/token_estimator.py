@@ -66,7 +66,7 @@ def _estimate_weighted_tokens(text: str) -> int:
 # history (the tool call then got the "cancelled by the user" placeholder).
 IMAGE_PART_TOKENS = 1600
 
-_IMAGE_PART_TYPES = {"image_url", "image", "input_audio"}
+_IMAGE_PART_TYPES = {"image_url", "image", "input_audio", "video_url"}
 
 
 def _strip_image_payloads(msg: Any) -> tuple:
@@ -87,6 +87,8 @@ def _strip_image_payloads(msg: Any) -> tuple:
                 placeholder["image_url"] = {"url": "<image>"}
             elif kind == "image":
                 placeholder["source"] = {"type": "base64", "data": "<image>"}
+            elif kind == "video_url":
+                placeholder["video_url"] = {"url": "<video>"}
             else:
                 placeholder["input_audio"] = {"data": "<audio>"}
             stripped.append(placeholder)

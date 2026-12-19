@@ -41,7 +41,7 @@ class CompactionService:
 
     @staticmethod
     def _is_image_part(item: Any) -> bool:
-        return isinstance(item, dict) and item.get("type") in ("image_url", "image", "input_audio")
+        return isinstance(item, dict) and item.get("type") in ("image_url", "image", "input_audio", "video_url")
 
     @staticmethod
     def _get_content_as_string(content: Any) -> Optional[str]:
