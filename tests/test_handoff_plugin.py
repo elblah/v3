@@ -33,9 +33,13 @@ class FakeApp:
         self.message_history = FakeMessageHistory()
         self.last_finish_reason = "stop"
         self.next_prompt = None
+        self.rebuild_count = 0
 
     def has_next_prompt(self):
         return self.next_prompt is not None
+
+    def rebuild_system_prompt(self):
+        self.rebuild_count += 1
 
 
 class FakeCtx:
@@ -190,6 +194,27 @@ def test_system_prompt_section_only_when_enabled():
     sections = _fire(ctx, "on_system_prompt_append")
     assert len(sections) == 1
     assert "WAITING-SIMPLE-GO" in sections[0]
+
+
+def test_toggle_rebuilds_system_prompt():
+    """Mid-session /handoff on|off must rebuild: system prompt is built
+    once at startup, so without a rebuild the model never sees the
+    subtag section (live bug: ipcam session, model denied tag knowledge)."""
+    ctx = FakeCtx()
+    handoff_mod.HandoffService.set_enabled(False)
+    handoff_mod.create_plugin(ctx)
+    assert ctx.app.rebuild_count == 0
+
+    ctx.commands["/handoff"]("on")
+    assert ctx.app.rebuild_count == 1
+    assert "WAITING-SIMPLE-GO" in _fire(ctx, "on_system_prompt_append")[0]
+
+    ctx.commands["/handoff"]("status")
+    assert ctx.app.rebuild_count == 1  # status is read-only
+
+    ctx.commands["/handoff"]("off")
+    assert ctx.app.rebuild_count == 2
+    assert _fire(ctx, "on_system_prompt_append") == []
 
 
 def test_over_plugin_accepts_subtags_without_nudging():

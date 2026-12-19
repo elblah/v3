@@ -149,6 +149,18 @@ class HandoffCommand:
     def __init__(self, app):
         self.app = app
 
+    def _rebuild_system_prompt(self):
+        """System prompt is built once at startup; toggling must refresh it
+        or the model never sees SYSTEM_PROMPT_SECTION when enabled
+        mid-session (and keeps seeing it after a mid-session disable)."""
+        app = self.app
+        rebuild = getattr(app, "rebuild_system_prompt", None) if app else None
+        if callable(rebuild):
+            try:
+                rebuild()
+            except Exception as e:
+                LogUtils.warn(f"[handoff] system prompt rebuild failed: {e}")
+
     def handle_handoff(self, args_str: str) -> str:
         args = args_str.strip().lower().split()
 
@@ -167,10 +179,12 @@ class HandoffCommand:
 
         if args[0] in TRUTHY:
             HandoffService.set_enabled(True)
+            self._rebuild_system_prompt()
             return "[handoff] OVER 2.0 policy enabled. [OVER:WAITING-SIMPLE-GO] will be auto-continued."
 
         if args[0] in FALSY:
             HandoffService.set_enabled(False)
+            self._rebuild_system_prompt()
             return "[handoff] OVER 2.0 policy disabled."
 
         if args[0] == "status":
