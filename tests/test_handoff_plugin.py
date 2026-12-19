@@ -217,6 +217,41 @@ def test_toggle_rebuilds_system_prompt():
     assert _fire(ctx, "on_system_prompt_append") == []
 
 
+def test_system_prompt_section_is_unconditional():
+    """Live bug #2: the rebuilt prompt DID contain the section, but its
+    conditional wording ("optional", "when a hand-off block is present")
+    let a minimal-effort model rule the condition false and keep answering
+    "only bare [OVER] exists". Section must read as in-force-now."""
+    section = handoff_mod.SYSTEM_PROMPT_SECTION
+    assert "plugin ACTIVE" in section
+    assert "optional" not in section.lower()
+    assert "when a hand-off instruction block is present" not in section.lower()
+    assert "when no hand-off block is present" not in section.lower()
+    # Explicit override of bare-only lectures elsewhere (over.py's
+    # per-message instruction teaches only plain [OVER]).
+    assert "even where" in section
+    assert "[OVER:WAITING-SIMPLE-GO]" in section
+
+
+def test_reminder_appended_to_real_user_prompt_only():
+    """The per-message reminder rides beside over.py's bare-[OVER] lecture
+    so subtags are taught where they compete. Must NOT appear when disabled,
+    on command input, or on our own go injection (loop breaker)."""
+    ctx = _setup()
+    results = _fire(ctx, "after_user_prompt", "continue please")
+    assert results == ["continue please" + handoff_mod.HANDOFF_REMINDER]
+
+    results = _fire(ctx, "after_user_prompt", "/handoff status")
+    assert results == []
+
+    results = _fire(ctx, "after_user_prompt", handoff_mod.GO_PROMPT)
+    assert results == [handoff_mod.GO_PROMPT]
+
+    ctx.commands["/handoff"]("off")
+    results = _fire(ctx, "after_user_prompt", "continue please")
+    assert results == []
+
+
 def test_over_plugin_accepts_subtags_without_nudging():
     """over.py: any [OVER:subtag] = intentional stop (known or not)."""
     ctx = FakeCtx()

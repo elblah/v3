@@ -76,9 +76,11 @@ GO_PROMPT = (
 )
 
 SYSTEM_PROMPT_SECTION = (
-    "\n\n## Hand-off tags (OVER 2.0) — optional\n"
-    "When a hand-off instruction block is present, your final line is a "
-    "hand-back signal with a typed reason. Pick exactly one:\n"
+    "\n\n## Hand-off tags (OVER 2.0) — plugin ACTIVE\n"
+    "This section is present only while the handoff plugin is enabled, "
+    "so while you can read it, these rules are in force right now. Your "
+    "final line is a hand-back signal with a typed reason. Pick exactly "
+    "one:\n"
     "  [OVER] — genuinely finished, back to the user.\n"
     "  [OVER:WAITING-SIMPLE-GO] — stopped only because the next step is "
     "obvious and singular (no fork between options). A plugin will answer "
@@ -89,8 +91,24 @@ SYSTEM_PROMPT_SECTION = (
     "tradeoff; the user must pick. Lay out the options, then the tag.\n"
     "  [OVER:BLOCKED] — cannot proceed (error, missing input/permission, "
     "dead end); say what is needed, then the tag.\n"
-    "The tag is its own line at the very end. When no hand-off block is "
-    "present, plain [OVER] rules apply as before.\n"
+    "The tag is its own line at the very end. A [OVER:...] subtag line is "
+    "a valid hand-back ending while this plugin is active, even where "
+    "other instructions describe only the bare [OVER] form. Bare [OVER] "
+    "means genuinely finished only: stopping for the obvious next step "
+    "must use [OVER:WAITING-SIMPLE-GO], never bare [OVER].\n"
+)
+
+# Short per-message reminder, appended to real user prompts while enabled.
+# The over plugin appends its bare-[OVER] lecture to every user message;
+# without this, that per-message text (recent, salient) drowns the system
+# section and the model keeps answering "only [OVER] exists" — observed
+# live: rebuilt prompt contained the section, model still denied subtags.
+HANDOFF_REMINDER = (
+    "\n\n[handoff active] End with exactly one hand-back tag as its own "
+    "final line: [OVER] genuinely finished / "
+    "[OVER:WAITING-SIMPLE-GO] obvious next step (plugin auto-goes; never "
+    "ask permission) / [OVER:WAITING-DECISION] real fork (user picks) / "
+    "[OVER:BLOCKED] cannot proceed."
 )
 
 
@@ -198,7 +216,14 @@ class HandoffCommand:
         return f"Unknown subcommand: {args[0]}. Use 'on', 'off', or 'status'."
 
     def on_user_prompt(self, user_input: str) -> Optional[str]:
-        """Real user prompt resets the loop breaker; our own go passes through."""
+        """Real user prompt resets the loop breaker and gets the reminder.
+
+        The reminder rides the same user message as over.py's bare-[OVER]
+        lecture, so the subtags are taught where they compete. Disabled,
+        command inputs, and our own go injections pass through untouched:
+        the go prompt already explains the tags, and appending there would
+        also break the loop-breaker counting.
+        """
         if not HandoffService.is_enabled():
             return None
         if user_input.strip().startswith("/"):
@@ -206,7 +231,7 @@ class HandoffCommand:
         if user_input.startswith(GO_OPENER):
             return user_input
         HandoffService.reset_go()
-        return None
+        return user_input + HANDOFF_REMINDER
 
     def on_system_prompt_append(self) -> Optional[str]:
         """Teach the subtags, but only when the policy is on.
