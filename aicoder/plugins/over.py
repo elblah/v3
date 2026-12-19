@@ -11,6 +11,10 @@ to end with [OVER]. After AI responds, checks for [OVER]. If missing (cut-off),
 auto-retries with a short escalating nudge (see OVER_NUDGES); after the last
 phase the tag is treated as absent and the response is accepted.
 
+OVER 2.0: a line-start [OVER:subtag] (e.g. [OVER:WAITING-SIMPLE-GO]) also
+counts as an intentional stop. This plugin accepts it without nudging; the
+handoff plugin acts on the subtag.
+
 Usage:
   /over on      Enable [OVER] protocol
   /over off     Disable [OVER] protocol
@@ -18,6 +22,7 @@ Usage:
 """
 
 import os
+import re
 from typing import Optional
 
 from aicoder.utils.log import LogUtils
@@ -26,6 +31,55 @@ from aicoder.core.config import Config
 
 
 OVER_TAG = "[OVER]"
+
+# OVER 2.0 subtags: [OVER:WAITING-SIMPLE-GO], [OVER:WAITING-DECISION],
+# [OVER:BLOCKED]. A subtag tag is a line of its own (leading whitespace ok).
+# Unlike bare [OVER] (matched anywhere, legacy 1.0 rule), a subtag only
+# counts at line start and outside code fences — otherwise quoting the
+# protocol in prose would trigger policy plugins. Any subtag means an
+# intentional stop: this plugin accepts it and never nudges; acting on the
+# subtag is the handoff plugin's job.
+OVER_SUBTAG_RE = re.compile(
+    r"(?m)^[ \t]*\[OVER:([A-Za-z][A-Za-z_-]*)\][ \t]*(?:\r?\n|$)"
+)
+_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
+
+
+def _outside_fences(content: str) -> str:
+    """Content with fenced code blocks removed (unclosed fence = rest dropped)."""
+    text = _FENCE_RE.sub("", content)
+    idx = text.find("```")
+    if idx != -1:
+        text = text[:idx]
+    return text
+
+
+def find_over_subtag(content: str) -> Optional[str]:
+    """First line-start [OVER:subtag] outside code fences, normalized.
+
+    Normalization: upper case, '_' -> '-'. Returns None for bare [OVER],
+    quoted/fenced mentions, and no tag at all.
+    """
+    if not content:
+        return None
+    match = OVER_SUBTAG_RE.search(_outside_fences(content))
+    if not match:
+        return None
+    return match.group(1).upper().replace("_", "-")
+
+
+def has_over_tag(content: str) -> bool:
+    """True for bare [OVER] anywhere, or a line-start [OVER:subtag]."""
+    if not content:
+        return False
+    return OVER_TAG in content or find_over_subtag(content) is not None
+
+
+def strip_over_tags(content: str) -> str:
+    """Remove all [OVER] tags: bare substrings and line-start subtags."""
+    stripped = OVER_SUBTAG_RE.sub("", content)
+    stripped = stripped.replace(OVER_TAG, "")
+    return stripped.rstrip()
 
 
 def _content_str(content) -> str:
@@ -306,11 +360,14 @@ class OverCommand:
             if last_assistant is None:
                 return None
 
-        # Check if [OVER] appears anywhere in the response
-        if OVER_TAG in content:
-            # Strip [OVER] from the stored message (no-op if compaction
+        # Check if [OVER] appears anywhere in the response. An
+        # [OVER:subtag] line is also an intentional stop (OVER 2.0): this
+        # plugin only guarantees "did the AI mean to stop?", the handoff
+        # plugin decides what the subtag means. Unknown subtag = stop too.
+        if has_over_tag(content):
+            # Strip tags from the stored message (no-op if compaction
             # already replaced it with copies)
-            stripped = content.replace(OVER_TAG, "").rstrip()
+            stripped = strip_over_tags(content)
             try:
                 last_assistant["content"] = stripped
             except TypeError:  # pragma: no cover - defensive
