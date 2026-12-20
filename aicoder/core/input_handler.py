@@ -90,13 +90,28 @@ class InputHandler:
 
             # Show input prompt
             prompt = f"> "
-            return input(prompt).strip()
+            first = input(prompt)
+            stripped = first.strip()
+            if stripped == "//" or stripped.startswith("// "):
+                return self._read_multiline(stripped[2:].strip())
+            return stripped
         except KeyboardInterrupt:
             LogUtils.print()  # New line after Ctrl+C
             raise  # Re-raise, let caller handle it
         except EOFError:
             LogUtils.print()  # New line after Ctrl+D
             raise  # Re-raise, let caller handle it (now continues like Ctrl+C)
+
+    def _read_multiline(self, first: str) -> str:
+        """Read continuation lines until a lone '.' line (SMTP-style)."""
+        lines = [first] if first else []
+        LogUtils.print("[*] Multiline input: end with a line containing only '.' (Ctrl+C cancels)")
+        while True:
+            line = input("... ")
+            if line.strip() == ".":
+                break
+            lines.append(line.rstrip())
+        return "\n".join(lines).strip()
 
     def _load_prompt_history(self):
         """Load prompt history"""

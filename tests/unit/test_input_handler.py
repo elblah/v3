@@ -78,6 +78,25 @@ class TestGetUserInput:
             result = handler.get_user_input()
             assert result == "user input"
 
+    def test_multiline_dot_terminator(self):
+        handler = InputHandler()
+        handler.is_interactive = True
+        with patch("builtins.input", side_effect=["//", "line one", "", "  indented", "."]) as mock_input:
+            assert handler.get_user_input() == "line one\n\n  indented"
+            assert mock_input.call_args_list[1].args[0] == "... "
+
+    def test_multiline_with_seed_text(self):
+        handler = InputHandler()
+        handler.is_interactive = True
+        with patch("builtins.input", side_effect=["// first", "second", "."]):
+            assert handler.get_user_input() == "first\nsecond"
+
+    def test_multiline_dot_must_be_lone(self):
+        handler = InputHandler()
+        handler.is_interactive = True
+        with patch("builtins.input", side_effect=["//", "wait...", ". "]):
+            assert handler.get_user_input() == "wait..."
+
     def test_keyboard_interrupt(self):
         """Test KeyboardInterrupt handling"""
         handler = InputHandler()
