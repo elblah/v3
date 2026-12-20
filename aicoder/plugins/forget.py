@@ -8,16 +8,23 @@ Usage:
     /forget N    - forget the last N user prompts (and their replies)
     /forget to K - forget prompt K (from /forget list) and everything after it
     /forget #K   - same as /forget to K
-    /forget start - save context; /forget end - restore it
+    /forget start - save context to file; /forget end - restore it
 
 This only rewrites in-memory context. It does NOT undo file edits,
 shell commands, or other side effects already performed by the AI,
 and the forgotten text may still exist in saved session/prompt history.
+Detour start/end use the real /save and /load on a snapshot file
+(.aicoder/forget-detour.json, deleted by /forget end), so compactions
+or autosaves during the detour cannot corrupt the restore point.
+Detour text may still linger in the session autosave until the next
+save after /forget end.
 """
 
-import copy
+from pathlib import Path
 
 from aicoder.core.config import Config
+from aicoder.utils.json_utils import read_file as _json_read
+from aicoder.utils.json_utils import write_file as _json_write
 from aicoder.utils.log import LogUtils
 
 _INJECTED_PREFIX = "<system-reminder>"
@@ -102,12 +109,94 @@ def _replace_messages(history, messages):
     history.messages = list(messages)
 
 
+_DETOUR_FILENAME = ".aicoder/forget-detour.json"
+
+
+def _detour_path():
+    return Path(_DETOUR_FILENAME)
+
+
+def _execute_core_command(ctx, line):
+    """Run a core command (save/load) via the app command handler.
+    Path in `line` must contain no spaces (dispatcher splits on whitespace)."""
+    handler = getattr(getattr(ctx, "app", None), "command_handler", None)
+    for name in ("handle_command", "execute_command"):
+        fn = getattr(handler, name, None)
+        if callable(fn):
+            try:
+                fn(line)
+            except Exception:
+                return False
+            return True
+    registry = getattr(handler, "registry", None)
+    fn = getattr(registry, "execute_command", None)
+    if callable(fn):
+        try:
+            fn(line)
+        except Exception:
+            return False
+        return True
+    return False
+
+
+def _read_session_file(path):
+    try:
+        data = _json_read(str(path))
+    except Exception:
+        return None
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict) and isinstance(data.get("messages"), list):
+        return data["messages"]
+    return None
+
+
+def _save_detour_snapshot(ctx, history, path):
+    """Persist current context via core /save (fallback: direct JSON write).
+    Returns the saved message list, or None on failure."""
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    saved = None
+    if _execute_core_command(ctx, f"save {path}"):
+        saved = _read_session_file(path)
+    if saved is None:
+        getter = getattr(history, "get_chat_messages", None)
+        messages = getter() if callable(getter) else _get_messages(history)
+        try:
+            _json_write(str(path), messages)
+            saved = _read_session_file(path)
+        except Exception:
+            return None
+    return saved if saved else None
+
+
+def _load_detour_snapshot(ctx, history, path):
+    """Restore context from the snapshot file via core /load (fallback:
+    direct replace). True only if restored context matches the file."""
+    saved = _read_session_file(path)
+    if not saved:
+        return False
+    if not _execute_core_command(ctx, f"load {path}"):
+        current = _get_messages(history)
+        system = next((m for m in current if isinstance(m, dict) and m.get("role") == "system"), None)
+        loaded = ([system] if system else []) + [
+            m for m in saved if not (isinstance(m, dict) and m.get("role") == "system")
+        ]
+        _replace_messages(history, loaded)
+    expected = [m for m in saved if not (isinstance(m, dict) and m.get("role") == "system")]
+    current = [m for m in _get_messages(history) if not (isinstance(m, dict) and m.get("role") == "system")]
+    return current == expected
+
+
 def create_plugin(ctx):
     """Register the /forget command."""
 
-    # In-memory gossip snapshot: /forget start saves context, /forget end
-    # restores it (discarding everything said in between). Single slot.
-    gossip = {"snapshot": None}
+    # File-backed detour snapshot: /forget start runs core /save to
+    # _detour_path(), /forget end runs core /load. Single slot; active
+    # iff detour["path"] is not None. Survives compaction/autosave.
+    detour = {"path": None, "count": 0}
 
     def _print_help(history, available):
         LogUtils.print("[*] /forget - remove user turns from context")
@@ -118,7 +207,8 @@ def create_plugin(ctx):
         LogUtils.dim("      /forget N   - forget last N user prompts")
         LogUtils.dim("      /forget to K - forget prompt K from the list, and all after it")
         LogUtils.dim("      /forget #K   - same as /forget to K")
-        LogUtils.dim("      /forget start - save context; /forget end - restore it (gossip, then rollback)")
+        LogUtils.dim("      /forget start - save context to file; /forget end - restore it (detour, then rollback)")
+        LogUtils.dim(f"    Detour snapshot: {_DETOUR_FILENAME} (deleted on /forget end).")
         LogUtils.dim(f"    Available user turns: {available}")
         LogUtils.dim("    Note: context only - file edits/shell side effects are NOT undone.")
 
@@ -141,24 +231,37 @@ def create_plugin(ctx):
 
         first = str(args[0]).lower()
         if first == "start":
-            if gossip["snapshot"] is not None:
-                LogUtils.warn("[*] Gossip already in progress - /forget end first, then start again.")
+            if detour["path"] is not None:
+                LogUtils.warn("[*] Detour already in progress - /forget end first, then start again.")
                 return
-            gossip["snapshot"] = copy.deepcopy(messages)
+            path = _detour_path()
+            saved = _save_detour_snapshot(ctx, history, path)
+            if saved is None:
+                LogUtils.warn("[*] Detour start failed: could not save context snapshot. Nothing changed.")
+                return
+            detour["path"] = path
+            detour["count"] = len(_get_messages(history))
             LogUtils.print(
-                f"[*] Gossip time: context saved ({len(messages)} message(s)). "
+                f"[*] Detour started: context saved to {path} ({detour['count']} message(s)). "
                 "Chat away - /forget end rolls back to here."
             )
             return
 
         if first == "end":
-            if gossip["snapshot"] is None:
-                LogUtils.warn("[*] No gossip session in progress (/forget start not called). Nothing restored.")
+            if detour["path"] is None:
+                LogUtils.warn("[*] No detour session in progress (/forget start not called). Nothing restored.")
                 return
-            snapshot = gossip["snapshot"]
-            gossip["snapshot"] = None
-            _replace_messages(history, copy.deepcopy(snapshot))
-            LogUtils.print(f"[*] Gossip over: context restored to pre-gossip state ({len(snapshot)} message(s)).")
+            path = detour["path"]
+            if not _load_detour_snapshot(ctx, history, path):
+                LogUtils.warn("[*] Detour end failed: snapshot load failed. Detour still active - try /forget end again.")
+                return
+            detour["path"] = None
+            detour["count"] = 0
+            try:
+                Path(path).unlink(missing_ok=True)
+            except Exception:
+                pass
+            LogUtils.print(f"[*] Detour over: context restored to pre-detour state ({len(_get_messages(history))} message(s)).")
             return
 
         if first == "list":
@@ -245,12 +348,12 @@ def create_plugin(ctx):
         )
 
     def on_context_bar():
-        if gossip["snapshot"] is None:
+        if detour["path"] is None:
             return None
         colors = getattr(Config, "colors", {}) or {}
         text = "forget:on"
         try:
-            extra = len(_get_messages(ctx.app.message_history)) - len(gossip["snapshot"])
+            extra = len(_get_messages(ctx.app.message_history)) - detour["count"]
         except Exception:
             extra = 0
         if extra > 0:

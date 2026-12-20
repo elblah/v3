@@ -1,5 +1,6 @@
 """Tests for the /forget plugin."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -21,9 +22,35 @@ class FakeHistory:
         self.messages = list(messages)
 
 
+class FakeCommandHandler:
+    """Mimics core /save and /load: save writes non-system messages as
+    JSON, load preserves the current system message and restores the
+    rest. Does not touch FakeHistory.replaced (that probes the plugin's
+    own _replace_messages fallback)."""
+
+    def __init__(self, history):
+        self.history = history
+        self.lines = []
+
+    def handle_command(self, line):
+        self.lines.append(line)
+        cmd, _, arg = line.partition(" ")
+        path = Path(arg)
+        if cmd == "save":
+            msgs = [m for m in self.history.messages if m.get("role") != "system"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(msgs))
+        elif cmd == "load":
+            loaded = json.loads(path.read_text())
+            system = [m for m in self.history.messages if m.get("role") == "system"][:1]
+            rest = [m for m in loaded if m.get("role") != "system"]
+            self.history.messages = system + rest
+
+
 class FakeApp:
     def __init__(self, messages):
         self.message_history = FakeHistory(messages)
+        self.command_handler = FakeCommandHandler(self.message_history)
 
 
 class FakeCtx:
@@ -187,43 +214,87 @@ def test_forget_hash_number_erases_from_that_prompt_onwards():
     assert ctx.app.message_history.messages[1]["content"] == "first prompt"
 
 
-def test_gossip_start_end_rolls_back():
+def _setup_detour(tmp_path, monkeypatch, messages=None):
+    ctx, handler = _setup(messages)
+    snap = tmp_path / "snap.json"
+    monkeypatch.setattr(forget_mod, "_detour_path", lambda: snap)
+    return ctx, handler, snap
+
+
+def test_detour_start_end_rolls_back(tmp_path, monkeypatch):
     msgs = _history()
-    ctx, handler = _setup(msgs)
+    ctx, handler, snap = _setup_detour(tmp_path, monkeypatch, msgs)
     handler("start")
     hist = ctx.app.message_history
-    hist.messages += [_msg("user", "secret gossip"), _msg("assistant", "oooh")]
+    assert snap.exists()
+    hist.messages += [_msg("user", "secret detour"), _msg("assistant", "oooh")]
     handler("end")
     assert hist.messages == msgs
+    assert not snap.exists()
+    lines = ctx.app.command_handler.lines
+    assert any(line.startswith("save ") for line in lines)
+    assert any(line.startswith("load ") for line in lines)
     handler("end")  # second end: no-op, snapshot cleared
     assert hist.messages == msgs
 
 
-def test_gossip_double_start_keeps_first_snapshot():
-    ctx, handler = _setup()
+def test_detour_double_start_keeps_first_snapshot(tmp_path, monkeypatch):
+    ctx, handler, snap = _setup_detour(tmp_path, monkeypatch)
     handler("start")
+    first_content = snap.read_text()
     hist = ctx.app.message_history
     hist.messages = hist.messages[:1]
     handler("start")  # must not overwrite with truncated snapshot
+    assert snap.read_text() == first_content
     handler("end")
     assert len(hist.messages) == 6
 
 
-def test_gossip_end_without_start_is_noop():
+def test_detour_end_without_start_is_noop():
     ctx, handler = _setup()
     handler("end")
     assert ctx.app.message_history.replaced is None
 
 
-def test_context_bar_label_only_while_gossip_active():
-    ctx, handler = _setup()
+def test_detour_survives_compaction_during_detour(tmp_path, monkeypatch):
+    msgs = _history()
+    ctx, handler, snap = _setup_detour(tmp_path, monkeypatch, msgs)
+    handler("start")
+    hist = ctx.app.message_history
+    # Simulate compaction rewriting history mid-detour.
+    hist.messages = [
+        _msg("system", "sys"),
+        _msg("user", "[SUMMARY] compacted earlier chat"),
+        _msg("user", "secret detour prompt"),
+        _msg("assistant", "detour reply"),
+    ]
+    handler("end")
+    assert hist.messages == msgs
+    assert not snap.exists()
+
+
+def test_detour_end_failure_keeps_active(tmp_path, monkeypatch):
+    ctx, handler, snap = _setup_detour(tmp_path, monkeypatch)
+    handler("start")
+    on_bar = ctx.hooks["on_context_bar"]
+    hist = ctx.app.message_history
+    hist.messages += [_msg("user", "detour"), _msg("assistant", "reply")]
+    before = list(hist.messages)
+    snap.unlink()  # snapshot file lost mid-detour
+    handler("end")
+    assert "forget:on" in on_bar()  # still active, retry possible
+    assert hist.messages == before
+
+
+def test_context_bar_label_only_while_detour_active(tmp_path, monkeypatch):
+    ctx, handler, snap = _setup_detour(tmp_path, monkeypatch)
     on_bar = ctx.hooks["on_context_bar"]
     assert on_bar() is None
     handler("start")
     label = on_bar()
     assert "forget:on" in label
     hist = ctx.app.message_history
-    hist.messages += [_msg("user", "gossip"), _msg("assistant", "reply")]
+    hist.messages += [_msg("user", "detour"), _msg("assistant", "reply")]
     assert "forget:on +2" in on_bar()
     handler("end")
     assert on_bar() is None
