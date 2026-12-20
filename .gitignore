@@ -103,3 +103,6 @@ tmp/
 .aicoder/
 **/.aicoder/
 *.json
+
+# Named sessions (full transcripts)
+.aicoder/sessions/

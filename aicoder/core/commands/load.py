@@ -3,8 +3,10 @@ Load command implementation
 
 """
 
+from datetime import datetime
 from typing import List
 from .base import BaseCommand, CommandResult
+from .session_files import find_named_session, is_session_name, list_named_sessions
 from aicoder.utils.log import LogUtils
 from aicoder.utils.file_utils import file_exists
 from aicoder.utils.json_utils import read_file
@@ -43,12 +45,56 @@ class LoadCommand(BaseCommand):
             loaded_messages = [system_msg] + [m for m in loaded_messages if m.get("role") != "system"]
         return loaded_messages
 
+    @staticmethod
+    def _list_named_sessions():
+        """Print numbered named sessions (newest first) for /load #<n>."""
+        sessions = list_named_sessions()
+        if not sessions:
+            LogUtils.print("[*] No named sessions yet. Save one with /save <name>.")
+            return
+        LogUtils.print(f"[*] Named sessions ({len(sessions)}):")
+        for number, path in enumerate(sessions, 1):
+            try:
+                stat = path.stat()
+                when = datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M")
+                size_kb = stat.st_size // 1024
+            except OSError:
+                when, size_kb = "unknown", 0
+            LogUtils.print(f"    #{number}: {path.stem} ({when}, {size_kb} KB)")
+        LogUtils.dim("    Load with /load <name> or /load #<number>.")
+
     def execute(self, args: List[str] = None) -> CommandResult:
         """Load session from file"""
         if args is None:
             args = []
 
         filename = args[0] if args else None
+
+        if len(args) > 1 and filename not in ("last", "l", "list") and not filename.startswith("#"):
+            # Multi-word title matching /save slug behavior.
+            slug = "-".join(arg.strip("'\"") for arg in args)
+            filename = slug if is_session_name(slug) else " ".join(args)
+
+        # Named sessions: /load list, /load #<n>, /load <name>
+        if filename == "list":
+            self._list_named_sessions()
+            return CommandResult(should_quit=False, run_api_call=False)
+        if filename and filename.startswith("#"):
+            sessions = list_named_sessions()
+            try:
+                number = int(filename[1:])
+            except ValueError:
+                LogUtils.error(f"Invalid session number: {filename} (expected #<number> from /load list)")
+                return CommandResult(should_quit=False, run_api_call=False)
+            if 1 <= number <= len(sessions):
+                filename = str(sessions[number - 1])
+            else:
+                LogUtils.error(f"No named session #{number}: {len(sessions)} saved. See /load list")
+                return CommandResult(should_quit=False, run_api_call=False)
+        elif filename and is_session_name(filename):
+            found = find_named_session(filename)
+            if found is not None:
+                filename = str(found)
 
         # Handle no args: prefer session.json if exists, else load last
         if filename is None:
