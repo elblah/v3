@@ -38,10 +38,24 @@ def create_plugin(ctx):
         if not messages:
             return None
 
-        # Get last non-system message
+        # Get last assistant message with actual text. Skips empty replies
+        # (e.g. a bare [OVER] answer whose tag was stripped from storage
+        # by the over plugin), tool results, and user/nudge messages.
         for msg in reversed(messages):
-            if msg.get("role") != "system":
-                return msg.get("content", "")
+            if msg.get("role") != "assistant":
+                continue
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                content = " ".join(
+                    part.get("text", "")
+                    for part in content
+                    if isinstance(part, dict) and part.get("type") == "text"
+                )
+            if not isinstance(content, str):
+                continue
+            content = content.replace("[OVER]", "").strip()
+            if content:
+                return content
 
         return None
 
