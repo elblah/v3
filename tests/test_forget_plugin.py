@@ -286,6 +286,26 @@ def test_detour_end_failure_keeps_active(tmp_path, monkeypatch):
     assert hist.messages == before
 
 
+def test_detour_cancel_keeps_messages(tmp_path, monkeypatch):
+    ctx, handler, snap = _setup_detour(tmp_path, monkeypatch)
+    handler("start")
+    hist = ctx.app.message_history
+    hist.messages += [_msg("user", "actually legit"), _msg("assistant", "reply")]
+    before = list(hist.messages)
+    handler("cancel")
+    assert hist.messages == before  # nothing rolled back
+    assert not snap.exists()
+    assert ctx.hooks["on_context_bar"]() is None  # detour mode off
+    handler("cancel")  # second cancel: no-op
+    assert hist.messages == before
+
+
+def test_detour_cancel_without_start_is_noop():
+    ctx, handler = _setup()
+    handler("cancel")
+    assert ctx.app.message_history.replaced is None
+
+
 def test_context_bar_label_only_while_detour_active(tmp_path, monkeypatch):
     ctx, handler, snap = _setup_detour(tmp_path, monkeypatch)
     on_bar = ctx.hooks["on_context_bar"]

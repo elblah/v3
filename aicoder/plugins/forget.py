@@ -207,8 +207,8 @@ def create_plugin(ctx):
         LogUtils.dim("      /forget N   - forget last N user prompts")
         LogUtils.dim("      /forget to K - forget prompt K from the list, and all after it")
         LogUtils.dim("      /forget #K   - same as /forget to K")
-        LogUtils.dim("      /forget start - save context to file; /forget end - restore it (detour, then rollback)")
-        LogUtils.dim(f"    Detour snapshot: {_DETOUR_FILENAME} (deleted on /forget end).")
+        LogUtils.dim("      /forget start - save context to file; /forget end - restore it (rollback); /forget cancel - keep detour chat, exit detour mode")
+        LogUtils.dim(f"    Detour snapshot: {_DETOUR_FILENAME} (deleted on /forget end or cancel).")
         LogUtils.dim(f"    Available user turns: {available}")
         LogUtils.dim("    Note: context only - file edits/shell side effects are NOT undone.")
 
@@ -243,7 +243,7 @@ def create_plugin(ctx):
             detour["count"] = len(_get_messages(history))
             LogUtils.print(
                 f"[*] Detour started: context saved to {path} ({detour['count']} message(s)). "
-                "Chat away - /forget end rolls back to here."
+                "Chat away - /forget end rolls back to here, /forget cancel keeps the detour chat."
             )
             return
 
@@ -262,6 +262,21 @@ def create_plugin(ctx):
             except Exception:
                 pass
             LogUtils.print(f"[*] Detour over: context restored to pre-detour state ({len(_get_messages(history))} message(s)).")
+            return
+
+        if first == "cancel":
+            # Not a detour after all: keep detour messages, drop snapshot.
+            if detour["path"] is None:
+                LogUtils.warn("[*] No detour session in progress (/forget start not called). Nothing to cancel.")
+                return
+            path = detour["path"]
+            detour["path"] = None
+            detour["count"] = 0
+            try:
+                Path(path).unlink(missing_ok=True)
+            except Exception:
+                pass
+            LogUtils.print(f"[*] Detour cancelled: detour messages kept ({len(_get_messages(history))} message(s) in context).")
             return
 
         if first == "list":
