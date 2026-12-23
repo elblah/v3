@@ -66,7 +66,9 @@ fi
 
 [ -n "$RESP" ] || die "no response from dtx (socket busy or service down)"
 
-# Surface a non-zero dtx exit code as a warning (output is still parsed below).
+# Surface a non-zero dtx exit code as a warning (output is still parsed below)
+# and propagate it as this script's own exit code, so the caller cascades to
+# its native providers instead of trusting failure text as results.
 EXITCODE=$(printf '%s\n' "$RESP" | sed -n 's/^Exit code:[[:space:]]*\([0-9]*\).*/\1/p' | head -n1)
 if [ -n "$EXITCODE" ] && [ "$EXITCODE" != "0" ]; then
     echo "search-gateway: dtx exit code $EXITCODE (see Stderr if empty)" >&2
@@ -85,6 +87,18 @@ if [ -z "$OUT" ]; then
 fi
 
 # Trim leading/trailing blank lines.
-OUT=$(printf '%s\n' "$OUT" | sed -e '1{/^$/d}' -e '${/^$/d}')
+OUT=$(printf '%s\n' "$OUT"
+
+# Propagate a non-zero dtx/gobrow exit (plugin falls back to native tiers).
+if [ -n "$EXITCODE" ] && [ "$EXITCODE" != "0" ]; then
+    exit "$EXITCODE"
+fi
+exit 0 | sed -e '1{/^$/d}' -e '${/^$/d}')
 
 printf '%s\n' "$OUT"
+
+# Propagate a non-zero dtx/gobrow exit (plugin falls back to native tiers).
+if [ -n "$EXITCODE" ] && [ "$EXITCODE" != "0" ]; then
+    exit "$EXITCODE"
+fi
+exit 0

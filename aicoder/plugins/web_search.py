@@ -7,10 +7,26 @@ Tools:
   otherwise a stdlib HTML->text fallback) or as raw HTML when raw=true
 
 Environment Variables:
-- WEB_SEARCH_PROVIDERS: Semicolon-separated list of search providers
-  Format: "ProviderName,URL;Provider2Name,URL2;"
-  The URL should include the query parameter placeholder, the plugin appends the encoded query
-  Default: None (must be configured)
+- WEB_SEARCH_PROVIDERS: Semicolon-separated list of HTML search providers
+  Format: "[Tier:]ProviderName,URL;[Tier:]Provider2Name,URL2;"
+  The URL should include the query parameter placeholder, the plugin appends the encoded query.
+  Optional tier prefix on the name: 2: for Tier 2 (tried first among HTML
+  providers, e.g. DDG/Brave - good results, bot-detect fast), 3: for Tier 3
+  last resort (e.g. Bing/Yahoo - poor results, only used when every Tier 1/2
+  provider is failing). No prefix = Tier 2.
+  Default: None (no HTML providers; Tier 1 JSON providers still run)
+- Tier 1 JSON providers are baked in and need no configuration, tried in
+  order: Tavily (keyless header, or TAVILY_API_KEY in the request body when
+  set), Exa (unauthenticated MCP, or direct API with EXA_API_KEY when set),
+  Firecrawl (unauthenticated, or FIRECRAWL_API_KEY Bearer when set).
+  Optional keys are auto-used when present in the environment, never required.
+  Search cascades Tier 1 -> Tier 2 -> Tier 3, sticking to the first provider
+  that returns acceptable results. A provider that blocks, errors, rate-limits
+  or returns junk/empty results is cooled down (Retry-After honoured, quota
+  errors longer) and skipped until the cooldown expires. Tier 2/3 HTML
+  providers additionally keep a short success gap between live calls (they
+  bot-detect fast under bursts); Tier 1 JSON providers have no success pacing
+  (the provider rate-limits server-side, failure cooldown applies).
 - WEB_SEARCH_SCRIPT: Optional path to a gateway script (e.g. examples/search-gateway).
   If set and resolves to an executable, web_search/get_url_content route through it
   (dtx gobrow, markdown output). If unset/missing, native logic is used
@@ -219,43 +235,56 @@ def create_plugin(ctx):
 
     # In-memory cache to avoid repeated requests. Values: (last_access, content).
     _cache: Dict[str, Tuple[float, str]] = {}
-    _provider_index = 0
-    _last_search_time = 0.0
-    SEARCH_COOLDOWN = 180  # 3 minutes - reset to preferred provider after this
+    # Per-provider failure cooldown (provider key -> time.time() deadline).
+    # A cooling provider is skipped; expiry rejoins it at its tier position.
+    _cooldown_until: Dict[str, float] = {}
+    # Last successful live call per provider (Tier 2/3 pacing, Tier 2 success cooldown).
+    _last_success_at: Dict[str, float] = {}
     CACHE_TTL = 180.0  # seconds since last access before an entry is evicted
+    SUCCESS_GAP_SECONDS = 5.0  # min gap between live calls to same Tier 2/3 provider
+    SUCCESS_COOLDOWN_SECONDS = 30.0  # skip Tier 2 HTML provider this long after a success
+    BLOCK_COOLDOWN_SECONDS = 300.0  # captcha / bot-detection / 429 on HTML providers
+    ERROR_COOLDOWN_SECONDS = 60.0  # generic error or junk/empty results
+    QUOTA_COOLDOWN_SECONDS = 900.0  # quota / credit exhaustion
     CACHE_MAX_ENTRIES = 32  # LRU evicted when over this many entries
     CACHE_MAX_BYTES = 32 * 1024 * 1024  # ~32MB total (strings, approximate)
 
-    def _cache_get(key: str) -> str:
-        """Fresh cached content or None; hit refreshes the access clock."""
+    def _cache_get_entry(key: str):
+        """Fresh (content, origin) or None; hit refreshes the access clock."""
         entry = _cache.get(key)
         if entry is None:
             return None
-        atime, content = entry
+        atime, content = entry[0], entry[1]
+        origin = entry[2] if len(entry) > 2 else ""
         now = time.time()
         if now - atime > CACHE_TTL:
             del _cache[key]
             return None
-        _cache[key] = (now, content)  # sliding window
-        return content
+        _cache[key] = (now, content, origin)  # sliding window
+        return content, origin
 
-    def _cache_set(key: str, content: str) -> None:
-        """Store content and LRU-evict until under both caps (keeps >= 1 entry)."""
-        _cache[key] = (time.time(), content)
+    def _cache_get(key: str):
+        """Fresh cached content or None."""
+        got = _cache_get_entry(key)
+        return got[0] if got is not None else None
+
+    def _cache_set(key: str, content: str, origin: str = "") -> None:
+        """Store content (+ origin provider name) and LRU-evict until under both caps (keeps >= 1 entry)."""
+        _cache[key] = (time.time(), content, origin)
         while len(_cache) > 1:
-            total = sum(len(c) for _, c in _cache.values())
+            total = sum(len(c) for _, c, *_ in _cache.values())
             if len(_cache) <= CACHE_MAX_ENTRIES and total <= CACHE_MAX_BYTES:
                 break
             victim = min(_cache, key=lambda k: _cache[k][0])
             del _cache[victim]
 
-    # Parse search providers from environment variable
-    # Format: "Name1,URL1;Name2,URL2;"
-    def parse_providers() -> list[Tuple[str, str]]:
-        """Parse WEB_SEARCH_PROVIDERS env var into list of (name, url) tuples"""
+    # Parse HTML search providers from environment variable.
+    # Format: "[Tier:]Name1,URL1;[Tier:]Name2,URL2;" - no tier prefix = Tier 2.
+    def parse_providers() -> list[Tuple[int, str, str]]:
+        """Parse WEB_SEARCH_PROVIDERS into (tier, name, url) tuples"""
         providers_str = os.environ.get("WEB_SEARCH_PROVIDERS", "").strip()
         if not providers_str:
-            return None  # Not configured
+            return None  # Not configured (Tier 1 JSON providers still run)
 
         providers = []
         for part in providers_str.split(";"):
@@ -264,9 +293,13 @@ def create_plugin(ctx):
             parts = part.split(",", 1)
             if len(parts) != 2:
                 continue
-            name, url = parts
+            name, url = parts[0].strip(), parts[1].strip()
+            tier = 2
+            m = re.match(r"^([123]):(.+)$", name)
+            if m:
+                tier, name = int(m.group(1)), m.group(2).strip()
             if name and url:
-                providers.append((name, url))
+                providers.append((tier, name, url))
 
         return providers if providers else None
 
@@ -302,7 +335,7 @@ def create_plugin(ctx):
                 timeout=160,
                 check=False,
             )
-            if result.returncode != 0:
+            if result.returncode != 0 or not result.stdout.strip():
                 return None
             return result.stdout
         except Exception:
@@ -484,6 +517,232 @@ def create_plugin(ctx):
         text, error = fetch_urllib(url)
         return error if error else text
 
+    # --- Tier 1 JSON search providers (baked in, no configuration needed) ---
+    # Each returns (content, failure_reason, retry_after_seconds, http_status).
+    # On failure content is None and failure_reason describes what happened.
+
+    def _retry_after_seconds(headers) -> Optional[float]:
+        """Retry-After header as seconds, or None (absent/unparsable/date form)."""
+        if headers is None:
+            return None
+        try:
+            value = headers.get("Retry-After")
+        except Exception:
+            return None
+        if value is None:
+            return None
+        try:
+            secs = float(value)
+        except (TypeError, ValueError):
+            return None
+        return secs if secs > 0 else None
+
+    def _json_post(url: str, payload: dict, headers: dict):
+        """POST JSON via urllib. Returns (body_text, error, retry_after, status)."""
+        import json as _json
+        import urllib.error
+        import urllib.request
+
+        hdrs = {"Content-Type": "application/json"}
+        hdrs.update(headers)
+        request = urllib.request.Request(
+            url, data=_json.dumps(payload).encode("utf-8"), headers=hdrs, method="POST"
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                body = response.read().decode("utf-8", errors="replace")
+                return body, None, None, getattr(response, "status", 200)
+        except urllib.error.HTTPError as e:
+            retry = _retry_after_seconds(getattr(e, "headers", None))
+            try:
+                body = e.read().decode("utf-8", errors="replace")
+            except Exception:
+                body = ""
+            return body, f"HTTP {e.code} {body[:200]}".strip(), retry, e.code
+        except Exception as e:
+            return "", str(e), None, None
+
+    def _format_results(items) -> str:
+        """Format (title, url, snippet) triples as plain-text search output."""
+        blocks = []
+        for title, url, snippet in items:
+            snippet = " ".join(str(snippet or "").split())[:400]
+            head = str(title or "").strip() or url
+            blocks.append(f"{head}\n{url}\n{snippet}".rstrip())
+        return "\n\n".join(blocks)
+
+    def _search_tavily(query: str):
+        """Tavily: keyless header when no key set, api_key in body when set."""
+        payload = {"query": query, "max_results": 5, "search_depth": "basic"}
+        headers = {}
+        key = os.environ.get("TAVILY_API_KEY", "").strip()
+        if key:
+            payload["api_key"] = key
+        else:
+            headers["X-Tavily-Access-Mode"] = "keyless"
+        body, error, retry, status = _json_post(
+            "https://api.tavily.com/search", payload, headers
+        )
+        if error:
+            return None, error, retry, status
+        import json as _json
+
+        try:
+            data = _json.loads(body)
+        except Exception:
+            return None, "invalid JSON response", None, status
+        items = [
+            (r.get("title", ""), r.get("url", ""), r.get("content", ""))
+            for r in (data.get("results") or [])
+            if isinstance(r, dict) and r.get("url")
+        ]
+        return _format_results(items), None, None, status
+
+    def _exa_mcp_text(body: str):
+        """Extract result text from an Exa MCP response (SSE data: lines or JSON)."""
+        import json as _json
+
+        candidates = [line[5:].strip() for line in body.splitlines() if line.startswith("data:")]
+        candidates.append(body)
+        for cand in candidates:
+            if not cand:
+                continue
+            try:
+                obj = _json.loads(cand)
+            except Exception:
+                continue
+            try:
+                text = obj["result"]["content"][0]["text"]
+            except (KeyError, IndexError, TypeError):
+                continue
+            if text:
+                return text
+        return None
+
+    def _search_exa(query: str):
+        """Exa: unauthenticated MCP by default, direct API when EXA_API_KEY set."""
+        import json as _json
+
+        key = os.environ.get("EXA_API_KEY", "").strip()
+        if key:
+            body, error, retry, status = _json_post(
+                "https://api.exa.ai/search",
+                {"query": query, "numResults": 5, "type": "auto"},
+                {"x-api-key": key},
+            )
+            if error:
+                return None, error, retry, status
+            try:
+                data = _json.loads(body)
+            except Exception:
+                return None, "invalid JSON response", None, status
+            items = []
+            for r in data.get("results") or []:
+                if not isinstance(r, dict) or not r.get("url"):
+                    continue
+                snippet = r.get("text") or r.get("summary") or ""
+                if not snippet and r.get("highlights"):
+                    snippet = " ".join(str(h) for h in r["highlights"])
+                items.append((r.get("title", ""), r["url"], snippet))
+            return _format_results(items), None, None, status
+
+        body, error, retry, status = _json_post(
+            "https://mcp.exa.ai/mcp",
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "web_search_exa", "arguments": {"query": query}},
+            },
+            {"Accept": "application/json, text/event-stream"},
+        )
+        if error:
+            return None, error, retry, status
+        text = _exa_mcp_text(body)
+        if text is None:
+            return None, "no result text in MCP response", None, status
+        return text, None, None, status
+
+    def _search_firecrawl(query: str):
+        """Firecrawl: unauthenticated by default, Bearer key when set."""
+        headers = {}
+        key = os.environ.get("FIRECRAWL_API_KEY", "").strip()
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        body, error, retry, status = _json_post(
+            "https://api.firecrawl.dev/v2/search",
+            {"query": query, "limit": 5},
+            headers,
+        )
+        if error:
+            return None, error, retry, status
+        import json as _json
+
+        try:
+            data = _json.loads(body)
+        except Exception:
+            return None, "invalid JSON response", None, status
+        web = data.get("data") or {}
+        if isinstance(web, dict):
+            web = web.get("web") or []
+        items = [
+            (r.get("title", ""), r.get("url", ""), r.get("description", ""))
+            for r in (web or [])
+            if isinstance(r, dict) and r.get("url")
+        ]
+        return _format_results(items), None, None, status
+
+    # Tier 1 providers in try-order. No success pacing (server-side limits),
+    # failure-only cooldown.
+    TIER1_PROVIDERS = (
+        ("Tavily", _search_tavily),
+        ("Exa", _search_exa),
+        ("Firecrawl", _search_firecrawl),
+    )
+
+    def _cooldown_for(reason: str, tier: int, retry_after: Optional[float]) -> float:
+        """Cooldown seconds for a failure. Retry-After always wins."""
+        if retry_after:
+            return retry_after
+        low = (reason or "").lower()
+        if "quota" in low or "credit" in low:
+            return QUOTA_COOLDOWN_SECONDS
+        if (
+            "blocked" in low
+            or "captcha" in low
+            or "429" in low
+            or "too many requests" in low
+        ):
+            return BLOCK_COOLDOWN_SECONDS if tier >= 2 else ERROR_COOLDOWN_SECONDS
+        return ERROR_COOLDOWN_SECONDS
+
+    def _acceptable(content: str, tier: int) -> bool:
+        """Quality gate: junk/empty pages count as failure, not success.
+
+        Tier 3 (last resort) gets a lower bar: some poor results beat none.
+        """
+        if not content or not content.strip():
+            return False
+        if detect_blocking(content):
+            return False
+        stripped = content.strip()
+        if stripped.startswith("Error"):
+            return False
+        if len(stripped) < (80 if tier >= 3 else 200):
+            return False
+        urls = stripped.count("http://") + stripped.count("https://")
+        lines = [ln for ln in stripped.splitlines() if ln.strip()]
+        return urls >= 1 or len(lines) >= 5
+
+    def _pace(key: str) -> None:
+        """Tier 2/3 success pacing: keep a short gap between live calls."""
+        last = _last_success_at.get(key)
+        if not last:
+            return
+        wait = SUCCESS_GAP_SECONDS - (time.time() - last)
+        if wait > 0:
+            time.sleep(wait)
+
     def web_search(args: Dict[str, Any]) -> Dict[str, Any]:
         """Search to web using configured providers in order"""
         query = args.get("query", "").strip()
@@ -501,74 +760,94 @@ def create_plugin(ctx):
             return {
                 "tool": "web_search",
                 "friendly": f"Web search for '{query}' (gateway)",
-                "detailed": "Web search results:\n\n" + "\n".join(lines),
+                "detailed": "Web search results (via gateway, live):\n\n" + "\n".join(lines),
             }
 
-        if SEARCH_PROVIDERS is None:
-            example = "WEB_SEARCH_PROVIDERS=MySearch,https://search.example.com/search?q="
-            return {
-                "tool": "web_search",
-                "friendly": "Web search not configured",
-                "detailed": (
-                    "Plugin not configured. Set the WEB_SEARCH_PROVIDERS environment variable.\n\n"
-                    f"Example format:\n  export {example}\n\n"
-                    "Format: 'Name,URL;Name2,URL2;' - the URL should include a query parameter placeholder"
-                ),
-            }
-
-        # Check cache first
-        content = _cache_get(query)
-        if content is not None:
+        # Check cache first (Tier 1 baked-in providers always available,
+        # so no "not configured" early return for HTML providers)
+        cached = _cache_get_entry(query)
+        if cached is not None:
+            content, origin = cached
+            via = f"via {origin}, " if origin else ""
             lines = content.split("\n")[:DEFAULT_LINES_PER_PAGE]
             return {
                 "tool": "web_search",
-                "friendly": f"Web search for '{query}' (cached)",
-                "detailed": f"Web search results:\n\n" + "\n".join(lines),
+                "friendly": f"Web search for '{query}' ({via}cached)",
+                "detailed": f"Web search results ({via}cached):\n\n" + "\n".join(lines),
             }
 
-        # Reset to preferred provider if enough time has passed
-        nonlocal _provider_index, _last_search_time
-        now = time.time()
-        if now - _last_search_time > SEARCH_COOLDOWN:
-            _provider_index = 0
-        _last_search_time = now
+        # Build unified cascade: Tier 1 JSON providers, then HTML providers
+        # from WEB_SEARCH_PROVIDERS (Tier 2 default, "3:" prefix = Tier 3).
+        # Stable sort by tier only: tier order, env order within tier.
+        providers = []
+        for pname, pfn in TIER1_PROVIDERS:
+            providers.append((1, f"1:{pname}", pname, "json", pfn))
+        for ptier, pname, purl in (SEARCH_PROVIDERS or []):
+            providers.append((ptier, f"{ptier}:{pname}:{purl}", pname, "html", purl))
+        providers.sort(key=lambda p: p[0])
 
         failed_providers = []
         encoded = _get_urllib().quote_plus(query)
-        num_providers = len(SEARCH_PROVIDERS)
 
-        # Rotate through providers starting from last used index
-        for i in range(num_providers):
-            idx = (_provider_index + i) % num_providers
-            provider_name, base_url = SEARCH_PROVIDERS[idx]
-            try:
-                search_url = base_url + encoded
-                content = fetch_url_text(search_url)
-
-                # Check if this provider blocked us - don't cache blocked results
-                if detect_blocking(content):
-                    failed_providers.append((provider_name, "blocked"))
+        for tier, key, provider_name, kind, target in providers:
+            if time.time() < _cooldown_until.get(key, 0.0):
+                failed_providers.append((provider_name, "cooldown"))
+                continue
+            if tier == 2:
+                last_success = _last_success_at.get(key)
+                if last_success is not None and time.time() - last_success < SUCCESS_COOLDOWN_SECONDS:
+                    failed_providers.append((provider_name, "cooldown"))
                     continue
 
-                # Update rotation index and cache successful result
-                _provider_index = (idx + 1) % num_providers
-                _cache_set(query, content)
-                lines = content.split("\n")[:DEFAULT_LINES_PER_PAGE]
-                return {
-                    "tool": "web_search",
-                    "friendly": f"Web search for '{query}' (via {provider_name})",
-                    "detailed": f"Web search results:\n\n" + "\n".join(lines),
-                }
-
+            content = None
+            reason = None
+            retry_after = None
+            try:
+                if kind == "json":
+                    content, reason, retry_after, _status = target(query)
+                else:
+                    _pace(key)
+                    content = fetch_url_text(target + encoded)
+                    if detect_blocking(content):
+                        reason = "blocked (bot detection / captcha)"
             except Exception as e:
-                failed_providers.append((provider_name, str(e)))
+                reason = str(e)
 
-        # All providers failed
+            if reason:
+                _cooldown_until[key] = time.time() + _cooldown_for(
+                    reason, tier, retry_after
+                )
+                failed_providers.append((provider_name, reason))
+                continue
+
+            if not _acceptable(content, tier):
+                reason = "low-quality/empty results"
+                _cooldown_until[key] = time.time() + _cooldown_for(
+                    reason, tier, None
+                )
+                failed_providers.append((provider_name, reason))
+                continue
+
+            _last_success_at[key] = time.time()
+            _cache_set(query, content, provider_name)
+            lines = content.split("\n")[:DEFAULT_LINES_PER_PAGE]
+            return {
+                "tool": "web_search",
+                "friendly": f"Web search for '{query}' (via {provider_name})",
+                "detailed": f"Web search results (via {provider_name}, live):\n\n" + "\n".join(lines),
+            }
+
+        # All providers failed / cooling down
         error_details = "\n".join([f"  - {name}: {reason}" for name, reason in failed_providers])
         return {
             "tool": "web_search",
             "friendly": "[!] All search providers failed",
-            "detailed": f"Failed to search '{query}'. Tried providers:\n{error_details}",
+            "detailed": (
+                f"Failed to search '{query}'. Tried providers:\n{error_details}\n\n"
+                "Tier 1 JSON providers (Tavily/Exa/Firecrawl) run keyless by default; "
+                "set TAVILY_API_KEY, EXA_API_KEY or FIRECRAWL_API_KEY for higher limits. "
+                "HTML fallback via WEB_SEARCH_PROVIDERS (prefix '3:' for last-resort tier)."
+            ),
         }
 
     def get_url_content(args: Dict[str, Any]) -> Dict[str, Any]:
