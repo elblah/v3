@@ -9,6 +9,8 @@
 # bind -n M-z run-shell -b "$AICODER_MENU_BIN"
 # bind -n M-y run-shell -b "$AICODER_MENU_BIN yolo"
 # bind -n M-d run-shell -b "$AICODER_MENU_BIN detail"
+# bind -n M-h run-shell -b "$AICODER_MENU_BIN thinking"
+# bind -n M-e run-shell -b "$AICODER_MENU_BIN effort"
 # bind -n M-f run-shell -b "$AICODER_MENU_BIN sandbox"
 # bind -n M-s run-shell -b "$AICODER_MENU_BIN save"
 # bind -n M-i run-shell -b "$AICODER_MENU_BIN inject"
@@ -105,6 +107,21 @@ parse_data_json() {
     fi
 }
 
+# Parse an array field inside the response "data" object (e.g. {"data":{"levels":["a","b"]}})
+# Prints one item per line.
+parse_data_list() {
+    local json="$1"
+    local field="$2"
+
+    if [ -n "$JSON_PARSER" ]; then
+        echo "$json" | $JSON_PARSER -r "(.data.${field} // []) | .[]" 2>/dev/null
+    else
+        # Fallback: grab the bracketed list and split it on commas
+        echo "$json" | grep -o "\"$field\":\[[^]]*\]" | sed 's/.*\[//' | tr -d '"]' \
+            | tr ',' '\n' | sed 's/^ *//;s/ *$//' | grep -v '^$'
+    fi
+}
+
 # Check if boolean field is true in JSON
 parse_bool() {
     local json="$1"
@@ -170,6 +187,16 @@ show_menu() {
     [[ -z "$model" ]] && model="unknown"
     model=${model//#/##}   # tmux format escape, model names may contain '#'
 
+    # Thinking mode + reasoning effort (both open a second-stage menu)
+    local thinking_mode
+    thinking_mode=$(parse_data_json "$status_json" "thinking")
+    [[ -z "$thinking_mode" ]] && thinking_mode="?"
+    local effort_level
+    effort_level=$(parse_data_json "$status_json" "reasoning_effort")
+    [[ -z "$effort_level" ]] && effort_level="unset"
+    thinking_mode=${thinking_mode//#/##}
+    effort_level=${effort_level//#/##}
+
     response_file="$TMP/aicoder_menu_resp_${pane_numeric}.tmp"
     rm "$response_file"
     tmux display-menu -T "#[align=centre]AICoder" \
@@ -183,6 +210,8 @@ show_menu() {
         "Toggle Sandbox-FS (${sandbox_enabled})" f "run-shell -b 'echo sandbox > ${response_file}'" \
         "Toggle Sandbox-NET (snet)"              n "run-shell -b 'echo snet > ${response_file}'" \
         "Toggle Sandbox-Disk (sdisk)"            d "run-shell -b 'echo sdisk > ${response_file}'" \
+        "Thinking Mode (${thinking_mode})"       h "run-shell -b 'echo thinking > ${response_file}'" \
+        "Reasoning Effort (${effort_level})"     e "run-shell -b 'echo effort > ${response_file}'" \
         "Force Compact (1 round)" c  "run-shell -b 'echo forcecompact1 > ${response_file}'" \
         "Force Compact (leave 1 round)" C  "run-shell -b 'echo forcecompactleave1 > ${response_file}'" \
         "Unlimited Retries" u  "run-shell -b 'echo unlimitedretries > ${response_file}'" \
@@ -205,6 +234,26 @@ show_menu() {
 # ==================================================
 # Action Execution
 # ==================================================
+
+# Second-stage menu: tmux display-menu, then wait for the picked token.
+# Usage: run_submenu <title> <response_file> <name> <key> <command> ...
+# Prints the picked token (empty when the menu was dismissed).
+run_submenu() {
+    local title="$1"
+    local response_file="$2"
+    shift 2
+
+    rm -f "$response_file"
+    tmux display-menu -T "#[align=centre]${title}" -- "$@"
+
+    for i in {1..20}; do
+        [[ -e "$response_file" ]] && break
+        sleep 0.5
+    done
+
+    cat "$response_file" 2>/dev/null
+    rm -f "$response_file"
+}
 
 # Execute the selected action
 execute_action() {
@@ -313,6 +362,66 @@ execute_action() {
             fi
             ;;
 
+        "thinking"*)
+            # Second-stage menu: pick the thinking mode
+            local current_mode
+            current_mode=$(parse_data_json "$status_json" "thinking")
+            [[ -z "$current_mode" ]] && current_mode="default"
+            local sub_file="$TMP/aicoder_menu_sub_${pane_numeric}.tmp"
+            local def_mark="" on_mark="" off_mark=""
+            [[ "$current_mode" == "default" ]] && def_mark=" *"
+            [[ "$current_mode" == "on" ]] && on_mark=" *"
+            [[ "$current_mode" == "off" ]] && off_mark=" *"
+            local picked
+            picked=$(run_submenu "Thinking Mode" "$sub_file" \
+                "-Current: ${current_mode}" "" "" \
+                "Default${def_mark}" d "run-shell -b 'echo default > ${sub_file}'" \
+                "On${on_mark}"       o "run-shell -b 'echo on > ${sub_file}'" \
+                "Off${off_mark}"     f "run-shell -b 'echo off > ${sub_file}'")
+            if [ -z "$picked" ]; then
+                exit 0
+            fi
+            cmd="command /thinking ${picked}"
+            display_msg="Thinking Mode: ${picked}"
+            ;;
+        "effort"*)
+            # Second-stage menu: the effort ladder is defined by the active model
+            # (REASONING_EFFORT_VALID in the aicoder process), so read it from status.
+            local -a valid_efforts=()
+            local level levels
+            levels=$(parse_data_list "$status_json" "reasoning_effort_valid")
+            while IFS= read -r level; do
+                [[ -n "$level" ]] && valid_efforts+=("$level")
+            done <<< "$levels"
+
+            if [ "${#valid_efforts[@]}" -eq 0 ]; then
+                tmux display-message -d 5000 "AI Coder: model exposes no reasoning effort levels"
+                exit 0
+            fi
+
+            local current_effort
+            current_effort=$(parse_data_json "$status_json" "reasoning_effort")
+            local sub_file="$TMP/aicoder_menu_sub_${pane_numeric}.tmp"
+            local keys="123456789abcdefghijklmnopqrstuvwxyz"
+            local -a menu_args=("-Current: ${current_effort:-unset}" "" "")
+            local idx=0 key label
+            for level in "${valid_efforts[@]}"; do
+                key="${keys:$idx:1}"
+                idx=$((idx + 1))
+                label="${level//#/##}"
+                [[ "$level" == "$current_effort" ]] && label="${label} *"
+                menu_args+=("$label" "$key" "run-shell -b 'echo ${level} > ${sub_file}'")
+                [[ $idx -ge ${#keys} ]] && break
+            done
+
+            local picked
+            picked=$(run_submenu "Reasoning Effort" "$sub_file" "${menu_args[@]}")
+            if [ -z "$picked" ]; then
+                exit 0
+            fi
+            cmd="command /thinking effort ${picked}"
+            display_msg="Reasoning Effort: ${picked}"
+            ;;
         "stats"*)
             # Get stats and format for display
             local stats_json=$(send_command "$socket" "stats")

@@ -452,6 +452,12 @@ class SocketServer:
             "debug_enabled": Config.debug(),
             "model": Config.model(),
             "messages": len(messages),
+            # Thinking state + the effort ladder the active model accepts.
+            # The valid list lives in this process's environment (plugins set
+            # REASONING_EFFORT_VALID at runtime), so it can only be read here.
+            "thinking": Config.thinking(),
+            "reasoning_effort": Config.reasoning_effort() or "",
+            "reasoning_effort_valid": Config._get_valid_reasoning_efforts() or [],
         })
 
     def _cmd_model(self, args: str) -> str:

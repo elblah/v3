@@ -13,6 +13,7 @@ import pytest
 import base64
 from unittest.mock import MagicMock, patch
 
+from aicoder.core.config import Config
 from aicoder.core.socket_server import (
     SocketServer,
     response,
@@ -651,6 +652,9 @@ class TestSocketServerStatus:
         assert "sandbox_enabled" in data
         assert "model" in data
         assert "messages" in data
+        assert "thinking" in data
+        assert "reasoning_effort" in data
+        assert "reasoning_effort_valid" in data
         assert data["messages"] == 2
 
 
@@ -705,6 +709,47 @@ class TestSocketServerModel:
         monkeypatch.setenv("OPENAI_MODEL", "test/model-c")
         data = json.loads(server._cmd_status(""))["data"]
         assert data["model"] == "test/model-c"
+
+
+class TestSocketServerThinking:
+    """Test thinking mode and reasoning effort reported by status."""
+
+    @pytest.fixture
+    def server(self):
+        """Create a server."""
+        mock_aicoder = MockAICoder()
+        mock_aicoder.message_history = MockMessageHistory()
+        return SocketServer(mock_aicoder)
+
+    def test_status_thinking_and_effort_defaults(self, server, monkeypatch):
+        """Test status reports default thinking, no effort and an empty ladder."""
+        monkeypatch.delenv("REASONING_EFFORT_VALID", raising=False)
+        monkeypatch.setattr(Config, "_thinking", "default")
+        monkeypatch.setattr(Config, "_reasoning_effort", None)
+        data = json.loads(server._cmd_status(""))["data"]
+        assert data["thinking"] == "default"
+        assert data["reasoning_effort"] == ""
+        assert data["reasoning_effort_valid"] == []
+
+    def test_status_reflects_runtime_thinking_and_effort(self, server, monkeypatch):
+        """Test runtime thinking/effort changes and the model's effort ladder."""
+        monkeypatch.setenv("REASONING_EFFORT_VALID", "low,medium,high")
+        monkeypatch.setattr(Config, "_thinking", "default")
+        monkeypatch.setattr(Config, "_reasoning_effort", None)
+        Config.set_thinking("on")
+        Config.set_reasoning_effort("high")
+        data = json.loads(server._cmd_status(""))["data"]
+        assert data["thinking"] == "on"
+        assert data["reasoning_effort"] == "high"
+        assert data["reasoning_effort_valid"] == ["low", "medium", "high"]
+
+    def test_status_valid_ladder_empty_when_env_unset(self, server, monkeypatch):
+        """Test the effort ladder is empty when the model exposes none."""
+        monkeypatch.delenv("REASONING_EFFORT_VALID", raising=False)
+        monkeypatch.setattr(Config, "_reasoning_effort", "high")
+        data = json.loads(server._cmd_status(""))["data"]
+        assert data["reasoning_effort"] == "high"
+        assert data["reasoning_effort_valid"] == []
 
 
 class TestSocketServerStartEnvVars:

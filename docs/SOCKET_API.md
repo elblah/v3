@@ -139,9 +139,18 @@ status
   "sandbox_enabled": true,
   "debug_enabled": false,
   "model": "provider/model-name",
-  "messages": 25
+  "messages": 25,
+  "thinking": "on",
+  "reasoning_effort": "medium",
+  "reasoning_effort_valid": ["none", "low", "medium", "high", "xhigh", "max"]
 }
 ```
+
+`thinking` is the thinking mode (`default`, `on` or `off`). `reasoning_effort`
+is the active effort level (empty string when unset). `reasoning_effort_valid`
+is the ladder the active model accepts: it is read from the process
+environment (`REASONING_EFFORT_VALID`), which providers set at runtime, and it
+is an empty list when the model exposes no effort levels.
 
 #### `model`
 Get the active model (and the endpoint it talks to). Reflects runtime
