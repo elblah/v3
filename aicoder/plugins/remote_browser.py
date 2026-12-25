@@ -102,6 +102,9 @@ def _call(method, path, payload=None, timeout=_TIMEOUT_DEFAULT + _HTTP_SLACK):
     headers = {
         "Authorization": "Bearer " + token,
         "Accept": "application/json",
+        # A named agent keeps the public hub reachable: a cloudflare-fronted
+        # host rejects urllib's default User-Agent with HTTP 403 (error 1010).
+        "User-Agent": "aicoder-remote-browser/1.0",
     }
     data = None
     if payload is not None:
