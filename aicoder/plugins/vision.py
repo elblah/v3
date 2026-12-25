@@ -579,6 +579,52 @@ def create_plugin(ctx) -> Dict[str, Any]:
 
     ctx.register_hook("after_user_prompt", after_user_prompt_hook)
 
+    # Capability hook: another plugin hands over an image file it produced (a
+    # device screenshot, a rendered chart, ...) and gets it placed in the
+    # conversation as a user message carrying the provider-correct image
+    # part. The caller stays client-agnostic: anthropic-vs-openai content
+    # shape is decided here, in one place, by create_image_content_part.
+    #
+    #   results = ctx.app.plugin_system.call_hooks("inject_image", path, note)
+    #   injected = bool(results and any(results))
+    #
+    # Returns True when the message was added, False when the file cannot be
+    # turned into an image part (missing, unsupported, outside the sandbox).
+    # The caller keeps ownership of the file: it is only read here, never
+    # removed. The verified copy that is actually encoded is private and is
+    # always unlinked.
+    def inject_image_hook(file_path: str, note: str = "") -> bool:
+        if not file_path or not os.path.exists(file_path):
+            return False
+        if not is_supported_image(file_path):
+            return False
+        try:
+            safe_path = _verified_image_temp(file_path, context="inject_image")
+        except (SandboxRaceError, ValueError, OSError):
+            return False
+        try:
+            image_part = create_image_content_part(safe_path)
+            text = note.strip() if isinstance(note, str) else ""
+            if not text:
+                text = f"This is an image: path={file_path}"
+            ctx.app.add_plugin_message({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": text},
+                    image_part,
+                ],
+            })
+            return True
+        except Exception:
+            return False
+        finally:
+            try:
+                os.unlink(safe_path)
+            except OSError:
+                pass
+
+    ctx.register_hook("inject_image", inject_image_hook)
+
     def format_read_image_args(args):
         """Format read_image arguments for display"""
         path = args.get("path", "")
