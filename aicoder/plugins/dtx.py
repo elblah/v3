@@ -10,6 +10,12 @@ usage of a specific command. This plugin is a dumb forwarder: any command
 line is passed through unchanged and the raw output is returned. At plugin
 load time it takes a best-effort snapshot of the available commands (via
 `list`) and includes it in the tool description.
+
+Optional @payload framing: the dtx tool's 'payload' parameter is sent
+after the header line with a trailing '@payload <nbytes>'; the gateway
+streams those bytes into a temp file and substitutes its path as the
+final argv entry (also DTX_PAYLOAD_FILE). For big content that does not
+fit (or would be mangled) in a single command line.
 """
 
 import os
@@ -21,6 +27,8 @@ from aicoder.utils.bool_utils import env_bool
 from aicoder.utils.log import LogUtils
 
 SOCKET_PATH = "/run/user/1000/tmp/dtx-server.sock"
+# Gateway @payload framing cap (server -max-payload default, 64 MiB).
+MAX_PAYLOAD_BYTES = 64 << 20
 
 DTX_DESCRIPTION = (
     "Direct access to the host-side dtx command server. The command set "
@@ -53,24 +61,59 @@ def _socket_alive(timeout: float = 1.0) -> bool:
         return False
 
 
-def _request(cmdline: str) -> str:
-    """Send one dtx command line and return the raw result text."""
+def _frame_payload(cmdline: str, payload: str) -> bytes:
+    """Header line with trailing '@payload <nbytes>' + raw body bytes.
+
+    The gateway streams nbytes after the newline into a temp file it
+    creates and substitutes that path as the final argv entry (also
+    DTX_PAYLOAD_FILE). The client never names a path.
+    """
+    body = payload.encode("utf-8")
+    if len(body) > MAX_PAYLOAD_BYTES:
+        raise ValueError(
+            f"dtx: payload too large ({len(body)} bytes > {MAX_PAYLOAD_BYTES})"
+        )
+    header = f"{cmdline.strip()} @payload {len(body)}\n".encode("utf-8")
+    return header + body
+
+
+def _request(cmdline: str, payload: Optional[str] = None) -> str:
+    """Send one dtx command line and return the raw result text.
+
+    With payload, sends '@payload' framing (raw bytes) instead of a
+    plain text line; the command receives a gateway temp-file path.
+    """
     if not cmdline.strip():
         raise ValueError("dtx: empty command line (try 'help')")
 
     socket_path = _socket_path()
+    if payload is None:
+        result = subprocess.run(
+            ["nc", "-N", "-U", socket_path],
+            input=cmdline + "\n",
+            text=True,
+            capture_output=True,
+            timeout=300,
+            check=False,
+        )
+        if result.returncode != 0:
+            detail = result.stderr.strip() or f"socket {socket_path} unreachable"
+            raise RuntimeError(f"dtx request failed: {detail}")
+        return result.stdout.strip()
+
     result = subprocess.run(
         ["nc", "-N", "-U", socket_path],
-        input=cmdline + "\n",
-        text=True,
+        input=_frame_payload(cmdline, payload),
         capture_output=True,
         timeout=300,
         check=False,
     )
     if result.returncode != 0:
-        detail = result.stderr.strip() or f"socket {socket_path} unreachable"
+        detail = result.stderr.decode("utf-8", "replace").strip() or (
+            f"socket {socket_path} unreachable"
+        )
         raise RuntimeError(f"dtx request failed: {detail}")
-    return result.stdout.strip()
+    return result.stdout.decode("utf-8", "replace").strip()
 
 
 def _discover_commands(timeout: float = 5.0) -> Optional[str]:
@@ -128,10 +171,18 @@ def create_plugin(ctx):
         if not isinstance(command, str) or not command.strip():
             raise ValueError("dtx: 'command' is required (e.g. 'help')")
 
+        payload = args.get("payload")
+        if payload is not None and not isinstance(payload, str):
+            raise TypeError("dtx: 'payload' must be a string")
+
         # Echo the command line to the terminal BEFORE it runs (dtx calls can
         # take minutes on a slow host; the user should see what is executing).
-        LogUtils.printc(f"> dtx {command}", color="cyan", bold=True)
-        output = _request(command)
+        # Payload body is never echoed (can be huge); only its size.
+        echo = f"> dtx {command}"
+        if payload is not None:
+            echo += f" (+payload {len(payload.encode('utf-8'))} bytes)"
+        LogUtils.printc(echo, color="cyan", bold=True)
+        output = _request(command, payload)
         return {
             "tool": "dtx",
             "friendly": output,
@@ -141,7 +192,10 @@ def create_plugin(ctx):
     ctx.register_tool(
         "dtx",
         dtx_tool,
-        description + " When calling as a tool, pass the full command line in 'command'.",
+        description
+        + " When calling as a tool, pass the full command line in 'command'."
+        + " Optional 'payload' sends big content: gateway stores it in a"
+        " temp file and passes that path as the last argument.",
         {
             "type": "object",
             "properties": {
@@ -149,6 +203,19 @@ def create_plugin(ctx):
                     "type": "string",
                     "description": (
                         "One full dtx command line, e.g. 'help' or 'help vet'."
+                    ),
+                },
+                "payload": {
+                    "type": "string",
+                    "description": (
+                        "Optional raw body for big content (e.g. a whole file "
+                        "to archive). Sent after the header line via @payload "
+                        "framing: the gateway stores it in a temp file and "
+                        "the command receives that path as its last argument "
+                        "(also env DTX_PAYLOAD_FILE). End 'command' where the "
+                        "path belongs (e.g. 'archive add notes X --file'). "
+                        "Do NOT add '@payload <n>' yourself -- the plugin "
+                        "computes the byte length."
                     ),
                 },
             },
