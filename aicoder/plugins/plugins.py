@@ -87,6 +87,7 @@ def _show_plugin(plugin_id: str, ctx) -> str:
             lines.append(f"Error: {entry['error']}")
         lines.append("Description:")
         lines.append(entry["description"] or "(no description)")
+        lines.append(f"Full help: /plugin-help {entry['id']}")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
