@@ -27,6 +27,12 @@ Env, both required or the plugin registers nothing at all:
                      page. Without a token the tools do not exist for that
                      turn, so the model never learns the service is there.
 
+Runtime toggle, only when the env pair above is set at startup:
+  /remote-browser on|off|status   (alias /rb)
+off removes the three tools from the model's schema for the rest of the
+session, on puts them back (refused when the env pair is gone). Nothing is
+persisted: a restart re-reads the env vars.
+
 Nothing here runs a shell or reads a file: the jail has no shell and no /proc
 of its own, so the URL and the token stay out of the model's reach. Error text
 from urllib is dropped on purpose - it carries the host and the port.
@@ -41,6 +47,10 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from aicoder.core.config import Config
+from aicoder.utils.bool_utils import FALSY, TRUTHY
+from aicoder.utils.log import LogUtils
 
 # How much of one hub reply we are willing to put in the prompt. A screenshot
 # is a base64 picture and a page can be a whole dashboard; past this point the
@@ -496,6 +506,219 @@ def remote_browser_call(args=None) -> dict:
     }
 
 
+def _tool_definitions():
+    """Tool definitions in tool-manager shape, built fresh on every call so
+    a caller mutating one dict cannot poison the next registration."""
+    return {
+        _TOOL_HELP: {
+            "execute": remote_browser_help,
+            "description": (
+                "Manual of the remote browser service: what a worker is, every "
+                "device command with its arguments and reply shape, hub error "
+                "codes. Call FIRST before remote_browser_call — command names and "
+                "argument shapes are not guessable."
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+            "auto_approved": True,
+        },
+        _TOOL_WORKERS: {
+            "execute": remote_browser_workers,
+            "description": (
+                "List connected remote browser workers: alias, online state, "
+                "declared commands (caps). Call before remote_browser_call — an "
+                "alias exists only while its device is connected."
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+            "auto_approved": True,
+        },
+        _TOOL_CALL: {
+            "execute": remote_browser_call,
+            "description": (
+                "Run one command on one remote browser worker (a real browser on "
+                "another device, e.g. a phone); returns its reply as JSON. See "
+                "remote_browser_workers for aliases/caps and remote_browser_help "
+                "for commands and args. args = list of strings; timeout in seconds "
+                "(default 120, max 600). A screenshot in the reply is attached as "
+                "a real image you can see (the text carries a placeholder). "
+                "save=\"<path>\" also keeps the image as a file, relative to the "
+                "project dir (protected files refused)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "type": "string",
+                        "description": "Alias of the worker, from remote_browser_workers",
+                    },
+                    "cmd": {
+                        "type": "string",
+                        "description": "Command name, from remote_browser_help",
+                    },
+                    "args": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Command arguments as strings, in the order the manual gives",
+                    },
+                    "timeout": {
+                        "type": "integer",
+                        "description": "Seconds to wait for the device (default 120, max 600)",
+                    },
+                    "save": {
+                        "type": "string",
+                        "description": (
+                            "Optional: also save the reply image here, relative to "
+                            "the project dir (e.g. \"shots/home.png\"). Refused "
+                            "outside the project or for protected files."
+                        ),
+                    },
+                },
+                "required": ["worker", "cmd"],
+            },
+            "auto_approved": True,
+        },
+    }
+
+
+def _app():
+    return getattr(_CTX, "app", None) if _CTX is not None else None
+
+
+def _tool_dicts():
+    """(tool_manager.tools, plugin_system.tools); either may be None when the
+    plugin was loaded without a live app behind it."""
+    app = _app()
+    manager_tools = getattr(getattr(app, "tool_manager", None), "tools", None)
+    plugin_tools = getattr(getattr(app, "plugin_system", None), "tools", None)
+    return (
+        manager_tools if isinstance(manager_tools, dict) else None,
+        plugin_tools if isinstance(plugin_tools, dict) else None,
+    )
+
+
+def _tools_enabled() -> bool:
+    manager_tools, plugin_tools = _tool_dicts()
+    live = manager_tools if manager_tools is not None else plugin_tools
+    return bool(live) and _TOOL_CALL in live
+
+
+def _set_tools(enabled: bool) -> bool:
+    """Add or remove the three tools in both stores. Returns True when
+    anything actually changed, so an idempotent repeat stays silent (no
+    pointless system-prompt rebuild)."""
+    manager_tools, plugin_tools = _tool_dicts()
+    if manager_tools is None and plugin_tools is None:
+        return False
+    changed = False
+    if enabled:
+        denied = Config.tools_deny()
+        allowed = Config.tools_allow()
+        for name, tool_def in _tool_definitions().items():
+            if name in denied:
+                continue
+            if allowed is not None and name not in allowed:
+                continue
+            if plugin_tools is not None:
+                plugin_def = {
+                    "fn": tool_def["execute"],
+                    "description": tool_def["description"],
+                    "parameters": tool_def["parameters"],
+                    "auto_approved": tool_def["auto_approved"],
+                    "formatArguments": None,
+                    "generatePreview": None,
+                }
+                if plugin_tools.get(name) != plugin_def:
+                    plugin_tools[name] = plugin_def
+                    changed = True
+            # Only fill a missing manager entry: a startup entry already
+            # carries "type": "plugin" and must be left as it is.
+            if manager_tools is not None and name not in manager_tools:
+                manager_tools[name] = {
+                    "execute": tool_def["execute"],
+                    "description": tool_def["description"],
+                    "parameters": tool_def["parameters"],
+                    "auto_approved": tool_def["auto_approved"],
+                }
+                changed = True
+    else:
+        for name in (_TOOL_HELP, _TOOL_WORKERS, _TOOL_CALL):
+            for store in (manager_tools, plugin_tools):
+                if store is not None and name in store:
+                    del store[name]
+                    changed = True
+    return changed
+
+
+def _refresh_after_toggle() -> None:
+    """The model schema is baked into the system prompt at startup, so a
+    toggle must recalculate tool tokens and rebuild the prompt or the model
+    keeps (or never gets) the tools. Same idiom as handoff/redactor."""
+    app = _app()
+    if app is None:
+        return
+    for method_name in ("_calculate_tool_tokens", "rebuild_system_prompt"):
+        method = getattr(app, method_name, None)
+        if callable(method):
+            try:
+                method()
+            except Exception as e:
+                LogUtils.warn(f"[remote-browser] {method_name} failed: {e}")
+
+
+_REMOTE_BROWSER_USAGE = (
+    "Remote browser tools toggle (runtime only, nothing is persisted).\n"
+    "The commands exist only when REMOTE_BROWSER_URL and REMOTE_BROWSER_TOKEN\n"
+    "were both set at process start; a restart re-reads the env vars.\n"
+    "  /remote-browser on      add the remote_browser_help / remote_browser_workers /\n"
+    "                          remote_browser_call tools back to the model schema\n"
+    "  /remote-browser off     remove those three tools for the rest of the session\n"
+    "  /remote-browser status  show whether they are currently exposed\n"
+    "  /remote-browser help    this text\n"
+    "Alias: /rb"
+)
+
+
+def _handle_remote_browser_command(args_str) -> str:
+    parts = (args_str or "").strip().lower().split()
+    sub = parts[0] if parts else ""
+    if not sub or sub == "help":
+        return _REMOTE_BROWSER_USAGE
+    if sub in TRUTHY:
+        if _cfg() is None:
+            return (
+                "Remote browser stays DISABLED - REMOTE_BROWSER_URL and "
+                "REMOTE_BROWSER_TOKEN must both be set at process start."
+            )
+        if _set_tools(True):
+            _refresh_after_toggle()
+        if _tools_enabled():
+            return (
+                "Remote browser ENABLED - the three remote_browser_* tools "
+                "are available to the model."
+            )
+        return (
+            "Remote browser stays DISABLED - TOOLS_ALLOW/TOOLS_DENY config "
+            "blocks the tools."
+        )
+    if sub in FALSY:
+        if _set_tools(False):
+            _refresh_after_toggle()
+        return (
+            "Remote browser DISABLED - the three remote_browser_* tools are "
+            "removed for this session."
+        )
+    if sub == "status":
+        state = "ENABLED" if _tools_enabled() else "DISABLED"
+        if _cfg() is None:
+            note = "NOT configured (REMOTE_BROWSER_URL/REMOTE_BROWSER_TOKEN missing)"
+        else:
+            note = "configured"
+        return (
+            f"Remote browser: {state} ({note}).\n"
+            "Runtime toggle only - a restart restores the startup state from env."
+        )
+    return f"Unknown subcommand: {sub}\nUsage: /remote-browser [on|off|status|help]"
+
+
 def create_plugin(ctx) -> None:
     global _CTX
     _CTX = ctx
@@ -504,72 +727,26 @@ def create_plugin(ctx) -> None:
     # person never gave this turn access to.
     if _cfg() is None:
         return
-    ctx.register_tool(
-        name=_TOOL_HELP,
-        fn=remote_browser_help,
-        description=(
-            "Manual of the remote browser service: what a worker is, every "
-            "device command with its arguments and reply shape, hub error "
-            "codes. Call FIRST before remote_browser_call — command names and "
-            "argument shapes are not guessable."
-        ),
-        parameters={"type": "object", "properties": {}, "required": []},
-        auto_approved=True,
+    _set_tools(True)
+    manager_tools, plugin_tools = _tool_dicts()
+    if manager_tools is None and plugin_tools is None:
+        # Loaded without a live app behind the context: fall back to the
+        # normal registration path (it re-applies TOOLS_ALLOW/TOOLS_DENY).
+        for name, tool_def in _tool_definitions().items():
+            ctx.register_tool(
+                name=name,
+                fn=tool_def["execute"],
+                description=tool_def["description"],
+                parameters=tool_def["parameters"],
+                auto_approved=tool_def["auto_approved"],
+            )
+    ctx.register_command(
+        "remote-browser",
+        _handle_remote_browser_command,
+        "Toggle the remote browser tools (on|off|status)",
     )
-    ctx.register_tool(
-        name=_TOOL_WORKERS,
-        fn=remote_browser_workers,
-        description=(
-            "List connected remote browser workers: alias, online state, "
-            "declared commands (caps). Call before remote_browser_call — an "
-            "alias exists only while its device is connected."
-        ),
-        parameters={"type": "object", "properties": {}, "required": []},
-        auto_approved=True,
-    )
-    ctx.register_tool(
-        name=_TOOL_CALL,
-        fn=remote_browser_call,
-        description=(
-            "Run one command on one remote browser worker (a real browser on "
-            "another device, e.g. a phone); returns its reply as JSON. See "
-            "remote_browser_workers for aliases/caps and remote_browser_help "
-            "for commands and args. args = list of strings; timeout in seconds "
-            "(default 120, max 600). A screenshot in the reply is attached as "
-            "a real image you can see (the text carries a placeholder). "
-            "save=\"<path>\" also keeps the image as a file, relative to the "
-            "project dir (protected files refused)."
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "worker": {
-                    "type": "string",
-                    "description": "Alias of the worker, from remote_browser_workers",
-                },
-                "cmd": {
-                    "type": "string",
-                    "description": "Command name, from remote_browser_help",
-                },
-                "args": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Command arguments as strings, in the order the manual gives",
-                },
-                "timeout": {
-                    "type": "integer",
-                    "description": "Seconds to wait for the device (default 120, max 600)",
-                },
-                "save": {
-                    "type": "string",
-                    "description": (
-                        "Optional: also save the reply image here, relative to "
-                        "the project dir (e.g. \"shots/home.png\"). Refused "
-                        "outside the project or for protected files."
-                    ),
-                },
-            },
-            "required": ["worker", "cmd"],
-        },
-        auto_approved=True,
+    ctx.register_command(
+        "rb",
+        _handle_remote_browser_command,
+        "Alias for /remote-browser",
     )
