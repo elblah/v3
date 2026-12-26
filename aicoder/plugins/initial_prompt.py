@@ -49,6 +49,14 @@ def create_plugin(ctx):
         if not initial:
             return
 
+        # Someone else (e.g. autoexec) already queued a prompt in this
+        # before_user_prompt dispatch. next_prompt is a single slot, so
+        # setting ours now would clobber theirs. Defer to the next loop
+        # iteration (flag stays unset so we retry).
+        has_next = getattr(ctx.app, "has_next_prompt", None)
+        if has_next is not None and has_next():
+            return
+
         _initial_prompt_sent = True
         if not os.environ.get("AICODER_INITIAL_PROMPT_QUIET"):
             c = Config.colors
