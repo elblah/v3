@@ -234,3 +234,44 @@ def test_tool_calls_skip_check():
     _fire(ctx, "after_assistant_message_added", message)
     assert _fire(ctx, "after_ai_processing", True) == []
     assert over_mod.OverService.get_retry_count() == 0
+
+
+def test_over_max_command_sets_cap_once():
+    """/over max 1: exactly one nudge, then the response is accepted."""
+    ctx = _setup()
+    original = over_mod.OVER_MAX_NUDGES
+    try:
+        out = ctx.commands["/over"]("max 1")
+        assert out == "[OVER] max nudges set to 1."
+        assert over_mod.OVER_MAX_NUDGES == 1
+        assert ctx.commands["/over"]("max") == "[OVER] max nudges: 1"
+        assert "max nudges: 1" in ctx.commands["/over"]("status")
+
+        first, _ = _turn(ctx, "no tag")
+        assert len(first) == 1
+        second, _ = _turn(ctx, "no tag")
+        assert second == []  # gave up after the single nudge
+    finally:
+        over_mod.OVER_MAX_NUDGES = original
+
+
+def test_over_max_zero_never_nudges():
+    ctx = _setup()
+    original = over_mod.OVER_MAX_NUDGES
+    try:
+        ctx.commands["/over"]("max 0")
+        results, _ = _turn(ctx, "no tag")
+        assert results == []
+    finally:
+        over_mod.OVER_MAX_NUDGES = original
+
+
+def test_over_max_rejects_bad_values():
+    ctx = _setup()
+    original = over_mod.OVER_MAX_NUDGES
+    try:
+        assert "Invalid max value" in ctx.commands["/over"]("max banana")
+        assert "Invalid max value" in ctx.commands["/over"]("max -2")
+        assert over_mod.OVER_MAX_NUDGES == original
+    finally:
+        over_mod.OVER_MAX_NUDGES = original

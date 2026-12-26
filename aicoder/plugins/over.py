@@ -19,6 +19,9 @@ Usage:
   /over on      Enable [OVER] protocol
   /over off     Disable [OVER] protocol
   /over status  Show current state
+  /over max <n> Max auto-nudges per cut-off streak (0 = never nudge);
+                no argument shows the current value. Session runtime
+                override of the OVER_MAX_NUDGES env var.
 """
 
 import os
@@ -253,17 +256,20 @@ class OverCommand:
         self.app = app
 
     def handle_over(self, args_str: str) -> str:
+        global OVER_MAX_NUDGES
         args = args_str.strip().lower().split()
 
         if not args or args[0] == "help":
             status = "enabled" if OverService.is_enabled() else "disabled"
             count = OverService.get_retry_count()
             return (
-                f"[OVER] protocol: {status}, retries: {count}\n\n"
+                f"[OVER] protocol: {status}, retries: {count}, "
+                f"max nudges: {OVER_MAX_NUDGES}\n\n"
                 "Why: prevents the AI silently stopping mid-work. The AI must end\n"
                 "every response with [OVER] (turn complete). Missing tag = assumed\n"
                 "cut-off = auto-continue.\n\n"
-                "Commands: /over 1|true|on | /over 0|false|off | /over status"
+                "Commands: /over 1|true|on | /over 0|false|off | /over status | "
+                "/over max <n>"
             )
 
         if args[0] in TRUTHY:
@@ -274,16 +280,34 @@ class OverCommand:
             OverService.set_enabled(False)
             return "[OVER] protocol disabled."
 
+        if args[0] == "max":
+            # Runtime override of OVER_MAX_NUDGES (env, read once at import):
+            # sets the module global the give-up check reads. 0 is legal and
+            # means "never nudge, accept every response as-is".
+            if len(args) < 2:
+                return f"[OVER] max nudges: {OVER_MAX_NUDGES}"
+            try:
+                value = int(args[1])
+            except ValueError:
+                return f"Invalid max value: {args[1]}. Usage: /over max <n>"
+            if value < 0:
+                return f"Invalid max value: {value}. Must be >= 0."
+            OVER_MAX_NUDGES = value
+            return f"[OVER] max nudges set to {value}."
+
         if args[0] == "status":
             status = "enabled" if OverService.is_enabled() else "disabled"
             count = OverService.get_retry_count()
             finish = getattr(self.app, "last_finish_reason", "") or "unknown"
             return (
                 f"[OVER] protocol: {status}, retries so far: {count}, "
-                f"last finish_reason: {finish}"
+                f"max nudges: {OVER_MAX_NUDGES}, last finish_reason: {finish}"
             )
 
-        return f"Unknown subcommand: {args[0]}. Use 'on', 'off', or 'status'."
+        return (
+            f"Unknown subcommand: {args[0]}. "
+            "Use 'on', 'off', 'status', or 'max <n>'."
+        )
 
     def on_user_prompt(self, user_input: str) -> Optional[str]:
         """Append [OVER] instruction to user message when enabled"""
