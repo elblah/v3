@@ -69,19 +69,14 @@ RATE_LIMIT_SECONDS = 45
 FALLBACK_MODELS = ("flux", "sana", "turbo")
 
 DESCRIPTION = (
-    "Generate an image from a text prompt with the free Pollinations API and "
-    "save it to a file. Give the prompt and the destination path (relative to "
-    "the working directory, e.g. 'assets/hero.jpg'). The tool downloads a real "
-    "JPEG/PNG and returns the path, the actual pixel size and the seed used. "
-    "Afterwards read the saved file with the read_image tool to check whether "
-    "the picture is acceptable; if not, call generate_image again with a better "
-    "prompt or another seed (same prompt + same seed + same size = same image). "
-    "The free service allows ONE image every 45 seconds per IP: with wait=true "
-    "(default) the tool sleeps for the next free slot up to max_wait seconds; "
-    "with wait=false it returns immediately telling how many seconds remain. "
-    "Free images are capped at an area of 768x768 with the aspect ratio kept "
-    "and carry a small logo. Models outside the classic tier (kontext, "
-    "seedream, nanobanana, ...) are rejected by the service and fail fast."
+    "Generate an image from a text prompt (free Pollinations API) and save it "
+    "to a file. Returns the path, pixel size and seed. Check the result with "
+    "read_image; if bad, retry with a better prompt or another seed (same "
+    "prompt + seed + size = same image). Rate limit: ONE image per 45s per IP "
+    "— wait=true (default) sleeps for the next slot up to max_wait seconds; "
+    "wait=false returns the remaining seconds. Free images are capped at "
+    "768x768 area (aspect kept) and carry a small logo. Non-classic models "
+    "(kontext, seedream, nanobanana, ...) are rejected."
 )
 
 PARAMETERS = {
@@ -91,43 +86,42 @@ PARAMETERS = {
             "type": "string",
             "description": (
                 "Text description of the image. Be concrete: subject, style, "
-                "lighting, colors, composition, camera framing."
+                "lighting, colors, composition, framing."
             ),
         },
         "path": {
             "type": "string",
             "description": (
                 "Destination file, relative to the working directory "
-                "(e.g. 'out/cover.jpg'). Missing extension becomes '.jpg'. "
-                "Missing parent directories are created. Absolute paths are "
-                "only accepted inside the writable roots."
+                "(e.g. 'out/cover.jpg'). Missing extension becomes '.jpg'; "
+                "parent dirs are created. Absolute paths only inside the "
+                "writable roots."
             ),
         },
         "width": {
             "type": "integer",
             "description": (
-                f"Requested width in pixels ({REQUEST_MIN_SIDE}-"
-                f"{REQUEST_MAX_SIDE}). The free tier rescales to a maximum "
-                "area of 768x768, aspect ratio kept."
+                f"Width in pixels ({REQUEST_MIN_SIDE}-{REQUEST_MAX_SIDE}). "
+                "Free tier rescales to 768x768 area, aspect kept."
             ),
         },
         "height": {
             "type": "integer",
-            "description": f"Requested height in pixels ({REQUEST_MIN_SIDE}-{REQUEST_MAX_SIDE}).",
+            "description": f"Height in pixels ({REQUEST_MIN_SIDE}-{REQUEST_MAX_SIDE}).",
         },
         "seed": {
             "type": "integer",
             "description": (
-                "Seed for reproducibility. Omitted = random, and the chosen "
-                "seed is reported so the image can be re-requested or varied."
+                "Seed for reproducibility. Omitted = random; the chosen seed "
+                "is reported."
             ),
         },
         "model": {
             "type": "string",
             "description": (
-                "Model name. The classic free endpoint serves 'flux' (default). "
-                "Paid-only models are refused by the service. Unknown names are "
-                "silently served by the classic backend."
+                "Model name. Classic free endpoint serves 'flux' (default). "
+                "Paid-only models are refused; unknown names fall back to "
+                "classic."
             ),
         },
         "safe": {
@@ -138,7 +132,7 @@ PARAMETERS = {
             "type": "boolean",
             "description": (
                 "Wait for the next free slot when rate limited (default true). "
-                "Set false to get the retry delay back immediately."
+                "false returns the retry delay immediately."
             ),
         },
         "max_wait": {

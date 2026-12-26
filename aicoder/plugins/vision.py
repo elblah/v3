@@ -796,19 +796,18 @@ def create_plugin(ctx) -> Dict[str, Any]:
     # ctx.register_tool would never reach the API schema or /tools.
     _read_image_tool_def = {
         "execute": read_image_tool,
-        "description": ("Read and analyze an image. Uses VISION_SCRIPT gateway if configured, "
-                        "otherwise injects the raw image for native vision models. Always pass a "
-                        "'query' describing exactly what you want to know or do with the image. "
-                        "Prefer absolute paths. Avoid /tmp for files written by processes outside "
-                        "this sandbox: host /tmp is not the sandbox /tmp, so those files may be "
-                        "invisible here — keep such images in the working directory."),
+        "description": ("Read and analyze an image (VISION_SCRIPT gateway if configured, else "
+                        "the raw image is injected for native vision). Always pass 'query' saying "
+                        "exactly what you want to know. Prefer absolute paths. Avoid /tmp for "
+                        "files written outside this sandbox — host /tmp is not sandbox /tmp; "
+                        "keep such images in the working directory."),
         "parameters": {
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": ("Path to the image file. Absolute preferred (no cwd "
-                                    "ambiguity); must be readable from inside the sandbox.")
+                    "description": ("Path to the image file. Absolute preferred; must be "
+                                    "readable inside the sandbox.")
                 },
                 "query": {
                     "type": "string",

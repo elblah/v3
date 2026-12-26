@@ -601,23 +601,20 @@ def create_plugin(ctx):
         "command": {
             "type": "string",
             "description": (
-                "Bash command to run (required for 'run' action). "
-                "NOTE: stdout/stderr are discarded. To capture output, "
-                "redirect to files: 'cmd > out.log 2>&1'."
+                "Bash command to run (required for 'run'). stdout/stderr are "
+                "discarded — redirect to files: 'cmd > out.log 2>&1'."
             )
         },
         "pid": {
             "type": "integer",
-            "description": "Process ID (required for 'kill' and 'wait' actions)"
+            "description": "Process ID (required for 'kill' and 'wait')"
         },
         "timeout": {
             "type": "integer",
             "description": (
-                "Wait timeout in seconds (required for 'wait' action; "
-                "there is NO default, always pass one explicitly). "
-                "'wait' returns the moment the job ends, or when the "
-                "timeout expires (the job keeps running then: wait again, "
-                "keep working, or kill it)."
+                "Seconds to wait (required for 'wait'; no default). Returns "
+                "when the job ends or the timeout expires (job keeps running "
+                "— wait again or kill)."
             )
         },
     }
@@ -625,20 +622,17 @@ def create_plugin(ctx):
         tool_properties["notify"] = {
             "type": "boolean",
             "description": (
-                "Notify the AI when this job ends (default true; "
-                "set false to silence this job). Explicit kills are "
-                "always silent (kill status returned in the kill result)."
+                "Notify the AI when the job ends (default true). Explicit "
+                "kills are always silent."
             )
         }
     tool_description = (
-        "Manage background long-running processes (web servers, databases, etc.). "
-        "Use 'list' to see running jobs with uptime, 'history' to see finished jobs. "
-        "Use 'wait' (with pid and an explicit timeout in seconds) to block until a "
-        "job finishes — use it instead of 'run_shell_command sleep N' when waiting "
-        "for a compilation or build; it returns the moment the job exits. "
-        "IMPORTANT: stdout and stderr are discarded (sent to /dev/null). "
-        "If you need to read the output, redirect it to files in the command, "
-        "e.g.: 'mycommand > output.log 2>&1', then read the file later."
+        "Manage background long-running processes (servers, builds, etc.). "
+        "Actions: 'list' (running jobs + uptime), 'history' (finished), "
+        "'wait' (pid + explicit timeout seconds; blocks until the job exits — "
+        "use instead of 'run_shell_command sleep N'). stdout/stderr are "
+        "discarded: redirect to files ('cmd > out.log 2>&1') and read them "
+        "later."
     )
     if not notify_enabled:
         tool_description += (

@@ -508,11 +508,10 @@ def create_plugin(ctx) -> None:
         name=_TOOL_HELP,
         fn=remote_browser_help,
         description=(
-            "The manual of the remote browser service: what it is, what a "
-            "worker is, every command a device can run with its arguments and "
-            "reply shape, and the hub's error codes. Call this FIRST, before "
-            "remote_browser_call: the command list and the argument shapes are "
-            "not guessable."
+            "Manual of the remote browser service: what a worker is, every "
+            "device command with its arguments and reply shape, hub error "
+            "codes. Call FIRST before remote_browser_call — command names and "
+            "argument shapes are not guessable."
         ),
         parameters={"type": "object", "properties": {}, "required": []},
         auto_approved=True,
@@ -521,10 +520,9 @@ def create_plugin(ctx) -> None:
         name=_TOOL_WORKERS,
         fn=remote_browser_workers,
         description=(
-            "List the remote browser workers connected right now: each alias, "
-            "whether it is online, and the commands it declares (caps). Call "
-            "this before remote_browser_call: a worker alias exists only while "
-            "its device is connected."
+            "List connected remote browser workers: alias, online state, "
+            "declared commands (caps). Call before remote_browser_call — an "
+            "alias exists only while its device is connected."
         ),
         parameters={"type": "object", "properties": {}, "required": []},
         auto_approved=True,
@@ -533,16 +531,14 @@ def create_plugin(ctx) -> None:
         name=_TOOL_CALL,
         fn=remote_browser_call,
         description=(
-            "Run one command on one remote browser worker - a real browser on "
-            "another device, such as a phone - and return its reply as JSON. "
-            "Read remote_browser_workers for the aliases and their caps, and "
-            "remote_browser_help for each command and its arguments. args is a "
-            "list of strings; timeout is in seconds (default 120, max 600). "
-            "A picture in the reply (a screenshot) is attached to the "
-            "conversation as a real image you can see: the reply text carries "
-            "a placeholder where the data used to be. Pass save=\"<path>\" to "
-            "also keep the image as a file, relative to the project directory "
-            "(protected files are refused)."
+            "Run one command on one remote browser worker (a real browser on "
+            "another device, e.g. a phone); returns its reply as JSON. See "
+            "remote_browser_workers for aliases/caps and remote_browser_help "
+            "for commands and args. args = list of strings; timeout in seconds "
+            "(default 120, max 600). A screenshot in the reply is attached as "
+            "a real image you can see (the text carries a placeholder). "
+            "save=\"<path>\" also keeps the image as a file, relative to the "
+            "project dir (protected files refused)."
         ),
         parameters={
             "type": "object",
@@ -567,10 +563,9 @@ def create_plugin(ctx) -> None:
                 "save": {
                     "type": "string",
                     "description": (
-                        "Optional: keep the image in the reply at this path, "
-                        "relative to the project directory (for example "
-                        "\"shots/home.png\"). Refused outside the project or "
-                        "for protected files."
+                        "Optional: also save the reply image here, relative to "
+                        "the project dir (e.g. \"shots/home.png\"). Refused "
+                        "outside the project or for protected files."
                     ),
                 },
             },

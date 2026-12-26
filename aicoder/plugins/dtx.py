@@ -31,11 +31,9 @@ SOCKET_PATH = "/run/user/1000/tmp/dtx-server.sock"
 MAX_PAYLOAD_BYTES = 64 << 20
 
 DTX_DESCRIPTION = (
-    "Direct access to the host-side dtx command server. The command set "
-    "is dynamic -- commands come and go -- so always run 'help' first to "
-    "discover available commands,and 'help <command>' for a command's "
-    "usage. One command per call;the returned text is the server's raw "
-    "result."
+    "Direct access to the host-side dtx command server. The command set is "
+    "dynamic: run 'help' first, then 'help <command>' for usage. One command "
+    "per call; the returned text is the server's raw result."
 )
 
 
@@ -193,9 +191,9 @@ def create_plugin(ctx):
         "dtx",
         dtx_tool,
         description
-        + " When calling as a tool, pass the full command line in 'command'."
-        + " Optional 'payload' sends big content: gateway stores it in a"
-        " temp file and passes that path as the last argument.",
+        + " Pass the full command line in 'command'. Optional 'payload' sends"
+        " big content: the gateway stores it in a temp file and passes that"
+        " path as the last argument.",
         {
             "type": "object",
             "properties": {
@@ -209,13 +207,12 @@ def create_plugin(ctx):
                     "type": "string",
                     "description": (
                         "Optional raw body for big content (e.g. a whole file "
-                        "to archive). Sent after the header line via @payload "
-                        "framing: the gateway stores it in a temp file and "
-                        "the command receives that path as its last argument "
-                        "(also env DTX_PAYLOAD_FILE). End 'command' where the "
-                        "path belongs (e.g. 'archive add notes X --file'). "
-                        "Do NOT add '@payload <n>' yourself -- the plugin "
-                        "computes the byte length."
+                        "to archive). The gateway stores it in a temp file and "
+                        "passes that path as the command's last argument (also "
+                        "env DTX_PAYLOAD_FILE). End 'command' where the path "
+                        "belongs (e.g. 'archive add notes X --file'). Do NOT "
+                        "add '@payload <n>' yourself — the plugin computes the "
+                        "byte length."
                     ),
                 },
             },
