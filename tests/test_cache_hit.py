@@ -270,14 +270,14 @@ def test_rate_color_bands():
     assert ch._rate_color(0) == c["red"]
 
 
-def test_bar_green_when_both_numbers_are_high(ctx):
+def test_bar_leading_green_when_high_and_parens_dim(ctx):
     emit = ctx.hooks["after_usage_data"][0]
     emit(_usage(800, 1000))
     emit(_usage(900, 1000))
 
     out = ctx.hooks["on_context_bar"][0]()
     assert f"{Config.colors['green']}90%" in out
-    assert f"{Config.colors['green']}85%" in out
+    assert f"{Config.colors['dim']} (85%)" in out
     assert not uses_color(out, "yellow") and not uses_color(out, "red")
 
 
@@ -291,14 +291,15 @@ def test_bar_red_when_hit_rate_is_low(ctx):
     assert not uses_color(out, "green") and not uses_color(out, "yellow")
 
 
-def test_bar_colors_each_number_by_its_own_range(ctx):
+def test_bar_leading_colored_by_its_own_range_parens_dim(ctx):
     emit = ctx.hooks["after_usage_data"][0]
     emit(_usage(9000, 10000))
-    emit(_usage(750, 1000))        # session 89% green, last 75% yellow
+    emit(_usage(750, 1000))        # session 89%, last 75% -> leading yellow
 
     out = ctx.hooks["on_context_bar"][0]()
     assert f"{Config.colors['yellow']}75%" in out
-    assert f"{Config.colors['green']}89%" in out
+    assert f"{Config.colors['dim']} (89%)" in out
+    assert f"{Config.colors['green']}89%" not in out
     assert not uses_color(out, "brightRed")  # drop under HARD_DROP_POINTS
 
 
@@ -398,3 +399,17 @@ def test_env_can_disable_bar_by_default(monkeypatch):
     monkeypatch.setenv("CACHE_HIT_BAR", "0")
     importlib.reload(ch)
     assert ch._bar_enabled is False
+
+
+# --- parens stay dim --------------------------------------------------------
+
+def test_session_rate_in_parens_is_dim_not_range_colored(ctx):
+    emit = ctx.hooks["after_usage_data"][0]
+    emit(_usage(0, 1000))          # big miss pulls the session rate down
+    emit(_usage(90, 100))          # last request back at 90%
+
+    out = ctx.hooks["on_context_bar"][0]()
+    assert plain(out).strip() == "hit 90% (8%)", plain(out)
+    for name in ("red", "yellow", "green"):
+        assert f"{Config.colors[name]}8%" not in out
+    assert f"{Config.colors['dim']} (8%)" in out

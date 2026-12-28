@@ -17,10 +17,11 @@ parens. Two formats:
     full     hit 92% (87%)   labelled with 'hit'
     compact  92% (87%)       numbers only
 
-Both numbers are colored by range: green at 85% and up, yellow down to 50%,
-red below. The leading (last-request) number turns bright red when it drops
-hard below the session rate (cache break: compaction, prompt rebuild, edit),
-which overrides the range color.
+The leading (last-request) number is colored by range: green at 85% and up,
+yellow down to 50%, red below. It turns bright red when it drops hard below
+the session rate (cache break: compaction, prompt rebuild, edit), which
+overrides the range color. The session rate in parens is dim, never colored:
+only the leading number carries the signal.
 
 Runtime control (in-memory, no cache break — never touches the system prompt):
     /cache-hit bar on|off
@@ -187,9 +188,10 @@ def _on_context_bar():
         full:    'hit 92% (87%)'
         compact: '92% (87%)'
 
-    Both numbers are colored by range (green >= GOOD_POINTS, yellow down to
-    OK_POINTS, red below). A hard drop overrides the leading number with
-    bright red: a break is worth flagging even when the rate is still high.
+    The leading number is colored by range (green >= GOOD_POINTS, yellow down
+    to OK_POINTS, red below). A hard drop overrides it with bright red: a
+    break is worth flagging even when the rate is still high. The session
+    rate in parens is dim, never range-colored.
     """
     if not _bar_enabled or _session_total <= 0:
         return None
@@ -207,9 +209,7 @@ def _on_context_bar():
     return (
         f"{c['dim']}{label}"
         f"{lead_color}{last_pct:.0f}%"
-        f"{c['dim']} ("
-        f"{_rate_color(pct)}{pct:.0f}%"
-        f"{c['dim']}){c['reset']}"
+        f"{c['dim']} ({pct:.0f}%){c['reset']}"
     )
 
 
