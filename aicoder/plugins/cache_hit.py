@@ -17,9 +17,10 @@ parens. Two formats:
     full     hit 92% (87%)   labelled with 'hit'
     compact  92% (87%)       numbers only
 
-In both formats the leading (last-request) number turns bright red when it
-drops hard below the session rate (cache break: compaction, prompt rebuild,
-edit).
+Both numbers are colored by range: green at 85% and up, yellow down to 50%,
+red below. The leading (last-request) number turns bright red when it drops
+hard below the session rate (cache break: compaction, prompt rebuild, edit),
+which overrides the range color.
 
 Runtime control (in-memory, no cache break — never touches the system prompt):
     /cache-hit bar on|off
@@ -42,6 +43,11 @@ from aicoder.utils.bool_utils import env_bool
 
 # Points below the session rate that count as a hard drop (cache break).
 HARD_DROP_POINTS = 15
+
+# Range colors for a hit rate: >= GOOD_POINTS is green, >= OK_POINTS yellow,
+# below that red. High is good here, the opposite of context usage.
+GOOD_POINTS = 85
+OK_POINTS = 50
 
 # Bar segment on/off, toggled at runtime by /cache-hit bar on|off.
 _bar_enabled = env_bool("CACHE_HIT_BAR", True)
@@ -160,6 +166,19 @@ def _is_hard_drop(session_pct: float, last_pct: float) -> bool:
     return session_pct - last_pct >= HARD_DROP_POINTS
 
 
+def _rate_color(pct: float) -> str:
+    """Range color for a cache hit rate: high is good, low is bad.
+
+    Inverted against the context bar (where a big number is a warning):
+    for cache hit, green sits at the top.
+    """
+    if pct >= GOOD_POINTS:
+        return Config.colors["green"]
+    if pct >= OK_POINTS:
+        return Config.colors["yellow"]
+    return Config.colors["red"]
+
+
 def _on_context_bar():
     """Context bar segment, hidden until first data.
 
@@ -167,6 +186,10 @@ def _on_context_bar():
     rate goes in parens:
         full:    'hit 92% (87%)'
         compact: '92% (87%)'
+
+    Both numbers are colored by range (green >= GOOD_POINTS, yellow down to
+    OK_POINTS, red below). A hard drop overrides the leading number with
+    bright red: a break is worth flagging even when the rate is still high.
     """
     if not _bar_enabled or _session_total <= 0:
         return None
@@ -175,13 +198,19 @@ def _on_context_bar():
     label = "hit " if _bar_format == "full" else ""
     if _last_total <= 0:
         # Defensive: a counted request always fills both views.
-        return f"{c['dim']}{label}{pct:.0f}%{c['reset']}"
+        return f"{c['dim']}{label}{_rate_color(pct)}{pct:.0f}%{c['reset']}"
     last_pct = _last_hit / _last_total * 100
     if _is_hard_drop(pct, last_pct):
-        lead = f"{c['brightRed']}{last_pct:.0f}%"
+        lead_color = c["brightRed"]
     else:
-        lead = f"{last_pct:.0f}%"
-    return f"{c['dim']}{label}{lead}{c['dim']} ({pct:.0f}%){c['reset']}"
+        lead_color = _rate_color(last_pct)
+    return (
+        f"{c['dim']}{label}"
+        f"{lead_color}{last_pct:.0f}%"
+        f"{c['dim']} ("
+        f"{_rate_color(pct)}{pct:.0f}%"
+        f"{c['dim']}){c['reset']}"
+    )
 
 
 

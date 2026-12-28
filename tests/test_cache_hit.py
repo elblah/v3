@@ -258,6 +258,60 @@ def test_format_full_is_the_default(ctx):
     assert plain(out).strip() == "hit 90% (85%)"
 
 
+# --- range colors -----------------------------------------------------------
+
+def test_rate_color_bands():
+    c = Config.colors
+    assert ch._rate_color(100) == c["green"]
+    assert ch._rate_color(85) == c["green"]
+    assert ch._rate_color(84.9) == c["yellow"]
+    assert ch._rate_color(50) == c["yellow"]
+    assert ch._rate_color(49.9) == c["red"]
+    assert ch._rate_color(0) == c["red"]
+
+
+def test_bar_green_when_both_numbers_are_high(ctx):
+    emit = ctx.hooks["after_usage_data"][0]
+    emit(_usage(800, 1000))
+    emit(_usage(900, 1000))
+
+    out = ctx.hooks["on_context_bar"][0]()
+    assert f"{Config.colors['green']}90%" in out
+    assert f"{Config.colors['green']}85%" in out
+    assert not uses_color(out, "yellow") and not uses_color(out, "red")
+
+
+def test_bar_red_when_hit_rate_is_low(ctx):
+    emit = ctx.hooks["after_usage_data"][0]
+    emit(_usage(0, 1000))
+    emit(_usage(0, 1000))
+
+    out = ctx.hooks["on_context_bar"][0]()
+    assert f"{Config.colors['red']}0%" in out
+    assert not uses_color(out, "green") and not uses_color(out, "yellow")
+
+
+def test_bar_colors_each_number_by_its_own_range(ctx):
+    emit = ctx.hooks["after_usage_data"][0]
+    emit(_usage(9000, 10000))
+    emit(_usage(750, 1000))        # session 89% green, last 75% yellow
+
+    out = ctx.hooks["on_context_bar"][0]()
+    assert f"{Config.colors['yellow']}75%" in out
+    assert f"{Config.colors['green']}89%" in out
+    assert not uses_color(out, "brightRed")  # drop under HARD_DROP_POINTS
+
+
+def test_hard_drop_overrides_the_range_color(ctx):
+    emit = ctx.hooks["after_usage_data"][0]
+    emit(_usage(9500, 10000))
+    emit(_usage(750, 1000))        # 17 point drop
+
+    out = ctx.hooks["on_context_bar"][0]()
+    assert f"{Config.colors['brightRed']}75%" in out
+    assert f"{Config.colors['yellow']}75%" not in out
+
+
 def test_command_format_switch_and_status(ctx):
     out = plain(ctx.commands["cache-hit"]("bar format compact"))
     assert "bar: on" in out and "compact" in out, out
