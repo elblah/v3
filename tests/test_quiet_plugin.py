@@ -146,6 +146,25 @@ def test_user_turn_passes_but_drops_context_bar(env):
     assert e["printed"] == ["", "/quiet ON (session-only)"]
 
 
+def test_blank_line_after_user_prompt(env):
+    """One empty line follows the typed prompt line before any AI output."""
+    e = env(quiet_on=True, tty=True)
+    e["hook"]("before_user_prompt")
+    e["hook"]("on_prompt_available")
+    e["hook"]("after_user_message_added", {"role": "user", "content": "hi"})
+    assert e["out"].text == "\n"          # empty line after the prompt line
+    builtins.print("answer", end="")      # streamed text starts below it
+    assert e["out"].text == "\n"
+    assert e["printed"] == ["", "answer"]
+
+
+def test_no_prompt_blank_line_for_injected_prompt(env):
+    """A prompt injected without on_prompt_available leaves no stray blank."""
+    e = env(quiet_on=True, tty=True)
+    e["hook"]("after_user_message_added", {"role": "user", "content": "hi"})
+    assert e["out"].text == ""
+
+
 def test_blank_line_before_every_prompt(env):
     e = env(quiet_on=True)
     for _ in range(2):
@@ -227,6 +246,39 @@ def test_chunk_ending_with_newline_still_separated_from_counter(env):
     assert e["printed"] == ["line one\n"]
 
 
+def test_text_ending_with_blank_line_adds_no_extra_blank(env):
+    """Text that already left an empty line is not separated a second time."""
+    e = env(quiet_on=True, tty=True)
+    e["hook"]("before_ai_processing")
+    builtins.print("line one\n\n", end="")
+    e["hook"]("after_single_tool_execution", "bash", {}, {})
+    assert e["out"].text == "\x1b[33m1 tool executed.\x1b[0m"
+    assert e["printed"] == ["line one\n\n"]
+
+
+def test_pure_newline_chunks_accumulate_before_the_counter(env):
+    """Two all-newline chunks together leave one empty line, not two."""
+    e = env(quiet_on=True, tty=True)
+    e["hook"]("before_ai_processing")
+    builtins.print("line one", end="")
+    builtins.print("\n", end="")
+    builtins.print("\n", end="")
+    e["hook"]("after_single_tool_execution", "bash", {}, {})
+    assert e["out"].text == "\x1b[33m1 tool executed.\x1b[0m"
+    assert e["printed"] == ["line one", "\n", "\n"]
+
+
+def test_text_after_trailing_newlines_is_measured_again(env):
+    """A later chunk on the line resets the trailing-newline count."""
+    e = env(quiet_on=True, tty=True)
+    e["hook"]("before_ai_processing")
+    builtins.print("line one\n\n", end="")
+    builtins.print("line two", end="")
+    e["hook"]("after_single_tool_execution", "bash", {}, {})
+    assert e["out"].text == "\n\n\x1b[33m1 tool executed.\x1b[0m"
+    assert e["printed"] == ["line one\n\n", "line two"]
+
+
 def test_counter_follows_system_language(env, monkeypatch):
     monkeypatch.setenv("LANG", "pl_PL.UTF-8")
     e = env(quiet_on=True, tty=False)
@@ -286,12 +338,14 @@ def test_plugin_lines_printed_on_before_ai_processing_are_dropped(env):
     e["hook"]("after_user_message_added", {"role": "user", "content": "hi"})
     builtins.print("[!] COMPACTION: 97 → 17 messages, hashes reset")
     assert e["printed"] == [""]     # only the blank line before the prompt
+    assert e["out"].text == "\n"    # plus the empty line after the prompt line
 
 
 def test_full_transcript(env):
     """Prompt, streamed text, two tools, closing text, prompt again."""
     e = env(quiet_on=True, tty=True)
     e["hook"]("on_prompt_available")
+    e["hook"]("after_user_message_added", {"role": "user", "content": "go"})
     e["hook"]("before_ai_processing")
     builtins.print("Let me check.", end="")            # streamed chat text
     e["hook"]("after_assistant_message_added", {})
@@ -308,6 +362,7 @@ def test_full_transcript(env):
     assert "[*] Tool" not in text
     # text / blank / count / blank / text / (closed line) / blank at prompt
     assert e["out"].text == (
+        "\n"                                          # empty line after the prompt
         "\n\n\x1b[33m1 tool executed.\x1b[0m"        # after-text blank + count
         "\r\x1b[K\x1b[33m2 tools executed.\x1b[0m"    # live repaint
         "\n\n"                                        # end count line + blank

@@ -7,7 +7,7 @@ through:
     kept     streamed assistant text   print(..., end="")
     kept     stderr output             errors and warnings
     kept     user-turn output          slash commands, notices before the prompt
-    kept     the plugin's own lines    counter, the blank line before a prompt
+    kept     the plugin's own lines    counter, the blank lines around a prompt
     dropped  everything else           tool headers/args/previews/results,
                                        context bar, AI prefix, blank lines
 
@@ -15,7 +15,11 @@ Tool output vanishes by construction (a whitelist, not a noise list), so no
 per-tool print site can leak something by accident.  Chat text still streams
 live; only the tool block is collapsed into one count line.
 
-Blocks never touch: one empty line separates text -> count -> text -> prompt.
+Blocks never touch: one empty line separates text -> count -> text -> prompt,
+and one empty line follows the user's own prompt line once the message is sent.
+Streamed text may already end with its own newlines (models like to emit a
+trailing blank line); those newlines are counted, so a block still ends with
+exactly one empty line and never with two.
 
 Quiet mode also turns yolo ON (no approval prompts) and the "thinking..."
 indicator OFF.  Both previous values come back when quiet is switched off.
@@ -91,7 +95,9 @@ def create_plugin(ctx):
         "painted": False,    # the live counter owns the current line
         "midline": False,    # cursor sits mid-line (streamed text or counter)
         "text_open": False,  # a streamed text block is on screen, unseparated
+        "text_nl": 0,        # newlines the streamed text already ended with
         "user_turn": True,   # True while the prompt waits for the user
+        "prompt_shown": False,  # the prompt line is on screen, answer not sent
         "prev_yolo": None,
         "prev_thinking": None,
     }
@@ -114,11 +120,14 @@ def create_plugin(ctx):
         """Close a streamed text block and leave one empty line behind it."""
         if not state["text_open"]:
             return
-        if state["midline"]:
-            _write("\n")         # terminate the text line
-        _write("\n")             # the empty separator line
+        # The text itself may have ended with newlines already (one blank line
+        # is two newlines); only the missing part of the separator is added.
+        missing = 2 - state["text_nl"]
+        if missing > 0:
+            _write("\n" * missing)
         state["midline"] = False
         state["text_open"] = False
+        state["text_nl"] = 0
 
     def _streamed(text: str) -> None:
         """Assistant text is about to stream: close the counter line first."""
@@ -126,6 +135,12 @@ def create_plugin(ctx):
             state["total"] = 0   # the count is already on screen
             state["painted"] = False
             _write("\n\n")       # end the count line + one empty line
+            state["text_nl"] = 0
+        stripped = text.rstrip("\n")
+        if stripped:
+            state["text_nl"] = len(text) - len(stripped)
+        else:
+            state["text_nl"] += len(text)   # chunk is pure newlines
         state["midline"] = not text.endswith("\n")
         state["text_open"] = True
 
@@ -211,6 +226,7 @@ def create_plugin(ctx):
             _write("\n")
             state["midline"] = False
         state["text_open"] = False
+        state["text_nl"] = 0
         _overrides(on)
 
     def _on_tool_end(tool_name, arguments, result):
@@ -230,6 +246,7 @@ def create_plugin(ctx):
                 _write("\n")
                 state["midline"] = False
             state["text_open"] = False   # the answer ended; prompt adds the blank
+            state["text_nl"] = 0
         return None
 
     def _on_before_user_prompt():
@@ -240,6 +257,7 @@ def create_plugin(ctx):
                 _write("\n")
                 state["midline"] = False
             state["text_open"] = False
+            state["text_nl"] = 0
         return None
 
     def _on_prompt_available():
@@ -248,8 +266,10 @@ def create_plugin(ctx):
             _write("\n")       # close the line before the blank separator
             state["midline"] = False
         state["text_open"] = False
+        state["text_nl"] = 0
         if state["enabled"]:
             _own("")           # always an empty line before the user prompt
+        state["prompt_shown"] = True
         return None
 
     def _on_before_ai_processing():
@@ -264,6 +284,9 @@ def create_plugin(ctx):
         filtered, whatever the plugin load order happens to be.
         """
         state["user_turn"] = False
+        if state["enabled"] and state["prompt_shown"]:
+            _write("\n")       # empty line after the typed prompt line
+        state["prompt_shown"] = False
         return None
 
     def _status() -> str:
