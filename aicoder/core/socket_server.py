@@ -452,12 +452,14 @@ class SocketServer:
             "debug_enabled": Config.debug(),
             "model": Config.model(),
             "messages": len(messages),
-            # Thinking state + the effort ladder the active model accepts.
-            # The valid list lives in this process's environment (plugins set
-            # REASONING_EFFORT_VALID at runtime), so it can only be read here.
+            # Thinking state + the effort ladder in use. The list lives in this
+            # process's environment (plugins set REASONING_EFFORT_VALID at
+            # runtime), so it can only be read here. When no provider ladder is
+            # published the built-in default ladder is reported, so menus and
+            # clients always have levels to offer.
             "thinking": Config.thinking(),
             "reasoning_effort": Config.reasoning_effort() or "",
-            "reasoning_effort_valid": Config._get_valid_reasoning_efforts() or [],
+            "reasoning_effort_valid": Config._effort_ladder(),
         })
 
     def _cmd_model(self, args: str) -> str:

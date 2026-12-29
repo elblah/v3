@@ -624,9 +624,13 @@ class TestReasoningEffortEnvInit:
     def test_symbols_tolerate_whitespace_and_case(self, monkeypatch):
         assert self._init(monkeypatch, " + ", " low , HIGH ") == "high"
 
-    def test_symbol_without_valid_list_returns_none(self, monkeypatch):
-        # Must not ship a raw "+" to the API
-        assert self._init(monkeypatch, "+") is None
+    def test_symbol_without_valid_list_uses_default_ladder(self, monkeypatch):
+        # A raw "+" must never reach the API: it resolves on the built-in ladder
+        assert self._init(monkeypatch, "+") == "high"
 
-    def test_symbol_with_empty_valid_list_returns_none(self, monkeypatch):
-        assert self._init(monkeypatch, "+", " , ") is None
+    def test_symbol_with_empty_valid_list_uses_default_ladder(self, monkeypatch):
+        assert self._init(monkeypatch, "+", " , ") == "high"
+
+    def test_default_ladder_minus_and_equals(self, monkeypatch):
+        assert self._init(monkeypatch, "-") == "low"
+        assert self._init(monkeypatch, "=") == "medium"

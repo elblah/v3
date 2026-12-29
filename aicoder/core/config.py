@@ -15,6 +15,26 @@ from aicoder.utils.log import LogUtils
 # can grow for a very long time. Override with MAX_TOKENS.
 DEFAULT_MAX_TOKENS = 16384
 
+# Built-in effort ladder. Used when REASONING_EFFORT_VALID is not set, so the
+# effort command and the positional shortcuts work out of the box. The levels
+# are the three every endpoint accepts.
+DEFAULT_EFFORTS = ["low", "medium", "high"]
+
+# Positional words accepted in place of a ladder entry. The value names a
+# position in the active ladder, not a literal level, so 'max' means the top
+# rung of whatever ladder the active model exposes.
+EFFORT_POSITION_ALIASES = {
+    "min": "first",
+    "minimum": "first",
+    "lowest": "first",
+    "med": "middle",
+    "mid": "middle",
+    "middle": "middle",
+    "max": "last",
+    "maximum": "last",
+    "highest": "last",
+}
+
 
 class Config:
     """
@@ -219,9 +239,10 @@ class Config:
         Read REASONING_EFFORT at module load.
 
         Positional symbols (+, -, =) are resolved here against
-        REASONING_EFFORT_VALID, so an env var behaves exactly like the
-        matching slash command. Runs during class-body execution, hence the
-        env vars are read directly instead of via class helpers.
+        REASONING_EFFORT_VALID (or the built-in ladder when it is unset), so
+        an env var behaves exactly like the matching slash command. Runs during
+        class-body execution, hence the env vars are read directly instead of
+        via class helpers.
         """
         env_val = os.environ.get("REASONING_EFFORT", "").strip().lower()
         if not env_val:
@@ -233,7 +254,7 @@ class Config:
                 if v.strip()
             ]
             if not valid_values:
-                return None
+                valid_values = DEFAULT_EFFORTS
             if env_val == "+":
                 return valid_values[-1]
             if env_val == "-":
@@ -252,7 +273,36 @@ class Config:
         env_val = os.environ.get("REASONING_EFFORT_VALID", "")
         if not env_val:
             return None
-        return [v.strip().lower() for v in env_val.split(",")]
+        values = [v.strip().lower() for v in env_val.split(",") if v.strip()]
+        return values or None
+
+    @staticmethod
+    def _effort_ladder() -> List[str]:
+        """
+        Ordered effort ladder the active model exposes: REASONING_EFFORT_VALID
+        when set, otherwise the built-in DEFAULT_EFFORTS ladder. Unlike
+        _get_valid_reasoning_efforts() this never returns None, so callers can
+        render and index the ladder directly.
+        """
+        valid_values = [v for v in (Config._get_valid_reasoning_efforts() or []) if v]
+        if valid_values:
+            return valid_values
+        return list(DEFAULT_EFFORTS)
+
+    @staticmethod
+    def _resolve_effort_alias(word: str, ladder: List[str]) -> Optional[str]:
+        """
+        Map a positional word ('min', 'med', 'max', ...) onto a ladder entry.
+        Returns None when the word is not a known alias.
+        """
+        position = EFFORT_POSITION_ALIASES.get(word)
+        if position is None or not ladder:
+            return None
+        if position == "first":
+            return ladder[0]
+        if position == "last":
+            return ladder[-1]
+        return ladder[(len(ladder) - 1) // 2]
 
     @staticmethod
     def reasoning_effort() -> Optional[str]:
@@ -265,48 +315,66 @@ class Config:
     def set_reasoning_effort(cls, effort: Optional[str], *, force: bool = False) -> None:
         """
         Set reasoning effort level.
-        Supports positional symbols requiring REASONING_EFFORT_VALID (ordered list):
+
+        The ladder is REASONING_EFFORT_VALID when set, otherwise the built-in
+        DEFAULT_EFFORTS ladder, so every form below works with no configuration.
           '+' → last position (highest)
           '-' → first position (lowest)
           '=' → middle position (lower of the two middles when the list
                 length is even, e.g. medium for low,medium,high,xhigh)
           '++' → one step up from current
           '--' → one step down from current
-        force=True bypasses the valid-values check (accepts any literal level).
+        Positional words ('min', 'med', 'max', ...) resolve to the matching
+        ladder entry, so 'max' means the top rung of the active ladder.
+        force=True skips the ladder checks and stores the level as given.
         """
         if effort is None:
             cls._reasoning_effort = None
             return
 
-        val = effort.lower()
+        val = effort.strip().lower()
         valid_values = cls._get_valid_reasoning_efforts()
+        ladder = cls._effort_ladder()
 
-        if val in ("+", "-", "=", "++", "--") and not valid_values:
-            raise ValueError("REASONING_EFFORT_VALID not set — cannot use positional symbols")
+        if val in ("+", "-", "=", "++", "--"):
+            if val == "+":
+                cls._reasoning_effort = ladder[-1]
+            elif val == "-":
+                cls._reasoning_effort = ladder[0]
+            elif val == "=":
+                cls._reasoning_effort = ladder[(len(ladder) - 1) // 2]
+            elif val == "++":
+                current = cls._reasoning_effort
+                if current not in ladder:
+                    raise ValueError(f"Current effort '{current}' not in the effort ladder — cannot step up")
+                idx = ladder.index(current)
+                cls._reasoning_effort = ladder[min(idx + 1, len(ladder) - 1)]
+            else:  # '--'
+                current = cls._reasoning_effort
+                if current not in ladder:
+                    raise ValueError(f"Current effort '{current}' not in the effort ladder — cannot step down")
+                idx = ladder.index(current)
+                cls._reasoning_effort = ladder[max(idx - 1, 0)]
+            return
 
-        if val == "+":
-            cls._reasoning_effort = valid_values[-1]
-        elif val == "-":
-            cls._reasoning_effort = valid_values[0]
-        elif val == "=":
-            cls._reasoning_effort = valid_values[(len(valid_values) - 1) // 2]
-        elif val == "++":
-            current = cls._reasoning_effort
-            if current not in valid_values:
-                raise ValueError(f"Current effort '{current}' not in valid values — cannot step up")
-            idx = valid_values.index(current)
-            cls._reasoning_effort = valid_values[min(idx + 1, len(valid_values) - 1)]
-        elif val == "--":
-            current = cls._reasoning_effort
-            if current not in valid_values:
-                raise ValueError(f"Current effort '{current}' not in valid values — cannot step down")
-            idx = valid_values.index(current)
-            cls._reasoning_effort = valid_values[max(idx - 1, 0)]
-        else:
-            if not force and valid_values is not None and val not in valid_values:
-                valid_list = ", ".join(valid_values)
-                raise ValueError(f"Invalid reasoning effort: {effort}. Valid values: {valid_list}")
+        if force:
             cls._reasoning_effort = val
+            return
+
+        if val in ladder:
+            cls._reasoning_effort = val
+            return
+
+        alias = cls._resolve_effort_alias(val, ladder)
+        if alias is not None:
+            cls._reasoning_effort = alias
+            return
+
+        if valid_values is not None:
+            valid_list = ", ".join(valid_values)
+            raise ValueError(f"Invalid reasoning effort: {effort}. Valid values: {valid_list}")
+        # No ladder published by the provider: accept the literal level.
+        cls._reasoning_effort = val
 
     # Reasoning format registry - maps provider to effort field name
     # Can be extended for new providers

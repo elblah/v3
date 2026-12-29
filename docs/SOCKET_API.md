@@ -148,9 +148,11 @@ status
 
 `thinking` is the thinking mode (`default`, `on` or `off`). `reasoning_effort`
 is the active effort level (empty string when unset). `reasoning_effort_valid`
-is the ladder the active model accepts: it is read from the process
-environment (`REASONING_EFFORT_VALID`), which providers set at runtime, and it
-is an empty list when the model exposes no effort levels.
+is the ordered effort ladder in use: it is read from the process
+environment (`REASONING_EFFORT_VALID`), which providers set at runtime, and
+falls back to the built-in default ladder (`low`, `medium`, `high`) when no
+provider ladder is published. It is therefore never empty, so a client can
+always offer effort levels.
 
 #### `model`
 Get the active model (and the endpoint it talks to). Reflects runtime

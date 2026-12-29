@@ -92,9 +92,23 @@ class ThinkingCommand(BaseCommand):
                 LogUtils.success("[*] Thinking ENABLED")
                 LogUtils.info("Sending thinking enabled in API requests")
         else:
-            self._show_help()
+            # Bare level: '/thinking high', '/thinking max', '/thinking +'
+            if self._is_effort_token(action):
+                self._set_effort(action)
+            else:
+                self._show_help()
 
         return CommandResult(should_quit=False, run_api_call=False)
+
+    @staticmethod
+    def _is_effort_token(word: str) -> bool:
+        """True when the word names an effort level, a positional symbol or an alias."""
+        if word in ("+", "-", "=", "++", "--"):
+            return True
+        ladder = Config._effort_ladder()
+        if word in ladder:
+            return True
+        return Config._resolve_effort_alias(word, ladder) is not None
 
     def _show_status(self, mode: str, effort: Optional[str], clear_thinking: Optional[bool]) -> None:
         """Show current thinking and reasoning effort status"""
@@ -114,9 +128,8 @@ class ThinkingCommand(BaseCommand):
         # Show reasoning effort
         if effort:
             effort_msg = f"Reasoning effort: {effort}"
-            valid_values = Config._get_valid_reasoning_efforts()
-            if valid_values:
-                effort_msg += f"  (valid: {', '.join(valid_values)})"
+            ladder = Config._effort_ladder()
+            effort_msg += f"  (ladder: {', '.join(ladder)})"
             LogUtils.print(effort_msg, color="green", bold=True)
         elif mode == "on":
             LogUtils.info("Reasoning effort: API default (medium)")
@@ -145,47 +158,75 @@ class ThinkingCommand(BaseCommand):
         else:
             LogUtils.info('With extra_body: {"thinking": {"type": "disabled"}}')
 
-        LogUtils.dim("Use: /thinking [default|on|off] [effort <level>] [clear <true|false>] [discard]")
+        LogUtils.dim("Use: /thinking [default|on|off|<level>] [effort <level>] [clear <true|false>] [discard]")
 
     def _show_effort(self, effort: Optional[str]) -> None:
         """Show current reasoning effort level"""
-        valid_values = Config._get_valid_reasoning_efforts()
+        ladder = Config._effort_ladder()
+        env_ladder = Config._get_valid_reasoning_efforts()
 
         if effort:
             LogUtils.print(f"Reasoning effort: {effort}", color="green", bold=True)
         else:
             LogUtils.info("Reasoning effort: not set (API will use default)")
 
-        if valid_values:
-            LogUtils.info(f"Valid effort levels: {', '.join(valid_values)}")
-        LogUtils.dim("Use: /thinking effort <level>  (append --force to bypass the valid list)")
+        if env_ladder:
+            LogUtils.info(f"Valid effort levels: {', '.join(ladder)}")
+        else:
+            LogUtils.info(f"Effort levels: {', '.join(ladder)} (built-in default ladder)")
+
+        aliases = "  ".join(
+            f"{word} -> {Config._resolve_effort_alias(word, ladder)}"
+            for word in ("min", "med", "max")
+        )
+        LogUtils.dim(f"Positional words: {aliases}")
+        LogUtils.dim("Use: /thinking effort <level> or /thinking <level>  (append --force to bypass the ladder)")
+
+    def _report_ladder(self, current_effort: Optional[str]) -> None:
+        """Print the active effort ladder with the current level highlighted."""
+        ladder = Config._effort_ladder()
+        parts = []
+        for v in ladder:
+            if v == current_effort:
+                parts.append(f"{Config.colors['yellow']}{v}{Config.colors['reset']}")
+            else:
+                parts.append(v)
+        LogUtils.print(f"Ladder: {' '.join(parts)}", color=None)
+        if Config._get_valid_reasoning_efforts() is None:
+            LogUtils.dim("Built-in default ladder - set REASONING_EFFORT_VALID to use the model's own list")
+
+    def _ensure_thinking_on(self) -> None:
+        """An effort level is only sent while thinking is on."""
+        mode = Config.thinking()
+        if mode == "on":
+            return
+        if mode == "default":
+            Config.set_thinking("on")
+            LogUtils.info("Thinking ENABLED - reasoning effort is only sent while thinking is on")
+        else:
+            LogUtils.warn("Thinking is OFF - the effort level is stored but not sent")
+            LogUtils.dim("Run /thinking on to send it")
 
     def _set_effort(self, value: str) -> None:
-        """Set reasoning effort level. Trailing --force bypasses the valid-values check."""
+        """Set reasoning effort level. Trailing --force bypasses the ladder check."""
         force = value.endswith("--force")
         if force:
             value = value[: -len("--force")].rstrip()
         if not value.strip():
             LogUtils.error("[*] Missing effort level. Use: /thinking effort <level> [--force]")
             return
+        typed = value.strip().lower()
         try:
             Config.set_reasoning_effort(value, force=force)
             new_effort = Config.reasoning_effort()
             msg = f"[*] Reasoning effort set to: {new_effort}"
+            if typed != new_effort and not force and typed not in ("+", "-", "=", "++", "--"):
+                msg += f" (from {typed})"
             if force:
                 msg += " (forced)"
             LogUtils.success(msg)
-            valid_values = Config._get_valid_reasoning_efforts()
-            if valid_values:
-                parts = []
-                for v in valid_values:
-                    if v == new_effort:
-                        parts.append(f"{Config.colors['yellow']}{v}{Config.colors['reset']}")
-                    else:
-                        parts.append(v)
-                LogUtils.print(f"Valid: {' '.join(parts)}", color=None)
-            else:
-                LogUtils.dim("No REASONING_EFFORT_VALID set — no validation")
+            self._report_ladder(new_effort)
+            self._ensure_thinking_on()
         except ValueError as e:
             LogUtils.printc(f"[*] {e}", color="red", stderr=True)
             if value.strip() not in ("+", "-", "=", "++", "--"):
@@ -268,11 +309,17 @@ class ThinkingCommand(BaseCommand):
 
     def _show_help(self) -> None:
         """Show help for thinking command"""
-        valid_values = Config._get_valid_reasoning_efforts()
+        ladder = Config._effort_ladder()
+        env_ladder = Config._get_valid_reasoning_efforts()
+        alias_line = "  ".join(
+            f"{word} -> {Config._resolve_effort_alias(word, ladder)}"
+            for word in ("min", "med", "max")
+        )
 
         help_text = """Usage:
   /thinking [on|off|default]      Set thinking mode
-  /thinking effort <level>        Set reasoning effort level (symbols: + - = ++ --, see below)
+  /thinking <level>               Set reasoning effort level (e.g. /thinking high)
+  /thinking effort <level>        Same, explicit form (symbols: + - = ++ --, see below)
   /thinking effort                Show current effort level
   /thinking                       Show current status
   /thinking toggle                Toggle between on/off
@@ -281,12 +328,13 @@ class ThinkingCommand(BaseCommand):
 Examples:
   /thinking on                    Enable thinking with preserved reasoning (default for coding)
   /thinking off                   Disable thinking
-  /thinking effort high           Set reasoning effort to high
-  /thinking effort <level> --force  Set any effort level, bypassing the valid list
-  /thinking effort +              Set reasoning effort to max (last in REASONING_EFFORT_VALID)
-  /thinking effort -              Set reasoning effort to min (first in REASONING_EFFORT_VALID)
-  /thinking effort =              Set reasoning effort to the middle level (even-length list:
-                                 the lower of the two middles, e.g. medium for low,medium,high,xhigh)
+  /thinking high                  Set reasoning effort to high (enables thinking if untouched)
+  /thinking effort high           Same as above
+  /thinking effort <level> --force  Store any effort level, bypassing the ladder
+  /thinking effort +              Top of the ladder (highest level)
+  /thinking effort -              Bottom of the ladder (lowest level)
+  /thinking effort =              Middle of the ladder (even-length list: the lower
+                                 of the two middles, e.g. medium for low,medium,high,xhigh)
   /thinking effort ++             Step up one level from current
   /thinking effort --             Step down one level from current
   /thinking discard               Remove stored reasoning so another model accepts the history
@@ -294,14 +342,16 @@ Examples:
 Environment Variables:
   THINKING=<mode>                  Set default thinking mode (default|on|off)
   REASONING_EFFORT=<level>        Set default reasoning effort
-                                 (also accepts the symbols + - =, resolved
-                                 against REASONING_EFFORT_VALID at launch)
-  REASONING_EFFORT_VALID=<vals>   Comma-separated valid effort levels
-                                 (pre-set at launch = override; NIM plugin respects it)
+                                 (also accepts the symbols + - =, resolved at launch)
+  REASONING_EFFORT_VALID=<vals>   Comma-separated effort ladder for the active model
+                                 (pre-set at launch = override; provider plugins
+                                 respect a pre-set value).
+                                 When unset the built-in ladder is used: %s
   CLEAR_THINKING=<true|false>     Strip reasoning from non-tool-call messages (bandwidth optimization)
-"""
+""" % ", ".join(ladder)
 
-        if valid_values:
-            help_text += f"\nValid effort levels (from REASONING_EFFORT_VALID):\n  {', '.join(valid_values)}\n"
+        help_text += f"\nActive effort ladder: {', '.join(ladder)}"
+        help_text += " (from REASONING_EFFORT_VALID)" if env_ladder else " (built-in default)"
+        help_text += f"\nPositional words: {alias_line}\n"
 
         LogUtils.print(help_text)
