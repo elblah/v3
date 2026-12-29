@@ -256,6 +256,16 @@ def create_plugin(ctx):
         state["user_turn"] = False
         return None
 
+    def _on_user_message_added(message=None):
+        """The user's turn ends when the message enters history.
+
+        Fires before the AI turn's first hook, so lines printed by plugins
+        hooked on before_ai_processing (cache_monitor and friends) are already
+        filtered, whatever the plugin load order happens to be.
+        """
+        state["user_turn"] = False
+        return None
+
     def _status() -> str:
         return f"[quiet] {'ON' if state['enabled'] else 'OFF'} (session-only)"
 
@@ -282,6 +292,7 @@ def create_plugin(ctx):
     ctx.register_hook("before_user_prompt", _on_before_user_prompt)
     ctx.register_hook("on_prompt_available", _on_prompt_available)
     ctx.register_hook("before_ai_processing", _on_before_ai_processing)
+    ctx.register_hook("after_user_message_added", _on_user_message_added)
     ctx.register_command(
         "quiet",
         _on_quiet_command,

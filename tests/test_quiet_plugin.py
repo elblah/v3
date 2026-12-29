@@ -279,6 +279,15 @@ def test_command_toggles_yolo_and_thinking_indicators(env):
     assert e["cmd"]("bogus").startswith("[quiet] usage:")
 
 
+def test_plugin_lines_printed_on_before_ai_processing_are_dropped(env):
+    """A plugin whose before_ai_processing hook runs before ours still gets filtered."""
+    e = env(quiet_on=True)
+    e["hook"]("on_prompt_available")
+    e["hook"]("after_user_message_added", {"role": "user", "content": "hi"})
+    builtins.print("[!] COMPACTION: 97 → 17 messages, hashes reset")
+    assert e["printed"] == [""]     # only the blank line before the prompt
+
+
 def test_full_transcript(env):
     """Prompt, streamed text, two tools, closing text, prompt again."""
     e = env(quiet_on=True, tty=True)
