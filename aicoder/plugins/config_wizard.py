@@ -58,6 +58,11 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from aicoder.utils.protected_paths import register_protected_path
+from aicoder.core.env_files import (
+    env_file_candidates as _core_env_file_candidates,
+    load_env_files as _core_load_env_files,
+    parse_env_file,
+)
 
 # Reason shown to the AI and in /guard for the env files this wizard writes.
 _ENV_PROTECT_REASON = "API credentials written by the config wizard"
@@ -347,50 +352,15 @@ BUILTIN_PROVIDERS: List[Dict[str, Any]] = [
 
 def env_file_candidates() -> List[Path]:
     """Env files that are read at startup, in priority order."""
-    return [
-        Path.cwd() / ".aicoder" / "env",
-        Path.home() / ".config" / "aicoder-v3" / "env",
-    ]
-
-
-def parse_env_file(text: str) -> Dict[str, str]:
-    """Parse KEY=VALUE lines. Comments, blanks and malformed lines are skipped."""
-    values: Dict[str, str] = {}
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export "):].strip()
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        if not key or not all(c.isalnum() or c == "_" for c in key):
-            continue
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        values[key] = value
-    return values
+    return _core_env_file_candidates()
 
 
 def load_env_files(env: Optional[Dict[str, str]] = None) -> List[Path]:
     """Export env files into the process environment without overriding
     variables that are already set. Returns the paths that were read."""
-    env = os.environ if env is None else env
-    loaded: List[Path] = []
-    for path in env_file_candidates():
-        try:
-            if not path.is_file():
-                continue
-            values = parse_env_file(path.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            continue
-        for key, value in values.items():
-            env.setdefault(key, value)
-        loaded.append(path)
-    return loaded
+    # The candidate list is resolved through this module so tests (and
+    # callers) can patch it here.
+    return _core_load_env_files(env, candidates=env_file_candidates())
 
 
 def register_env_protection() -> None:

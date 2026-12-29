@@ -13,6 +13,13 @@ _AICODER_START_SET_BY_SHELL = "AICODER_START_TIME" in os.environ
 if not _AICODER_START_SET_BY_SHELL:
     os.environ["AICODER_START_TIME"] = str(time.time())
 
+# Env files must be in the process environment before the API client class is
+# bound: `aicoder.core.aicoder` picks it from API_PROVIDER at import time, and
+# the config wizard writes that variable into `.aicoder/env`.
+from aicoder.core.env_files import load_env_files  # noqa: E402
+
+load_env_files()
+
 from aicoder.core.aicoder import AICoder  # noqa: E402
 from aicoder.core.config import Config  # noqa: E402
 from aicoder.utils.log import LogUtils, LogOptions  # noqa: E402
