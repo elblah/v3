@@ -39,6 +39,12 @@ seal; dropping it lets temp writes fall back to /tmp (writable + shared).
 HOME defaults to an empty writable tmpfs (ephemeral caches) with only
 the cwd bind visible from the real home tree; /sec allow home restores
 the old full-home read-only bind (writable .cache tmpfs on top).
+
+Protected paths (plugin registrations via protected_paths, the file
+guard's defaults and AICODER_PROTECT_FILES) are masked inside the seal:
+the last mounts of the bwrap argv cover every such path, so no bind of
+cwd/HOME/allowed dirs can reach it. Files become a read-only /dev/null
+bind, directories an empty tmpfs.
 """
 
 import os
@@ -48,6 +54,7 @@ import sys
 
 from aicoder.core.config import Config
 from aicoder.utils.bool_utils import env_bool, parse_bool
+from aicoder.utils.protected_paths import registered_protected_paths
 
 RT = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
 HOME = os.environ.get("HOME") or ""
@@ -197,6 +204,67 @@ def _blocked(msg: str) -> list[str]:
 def _tmux_socket() -> str | None:
     t = _ORIG_ENV.get("TMUX", "")
     return t.split(",", 1)[0] if t else None
+
+
+def _mask_rules() -> list:
+    """Path rules to hide inside the seal.
+
+    Same source the file guard uses: plugin registrations
+    (protected_paths.register_protected_path), AICODER_PROTECT_FILES and
+    the guard's own defaults. The registry alone would miss the user list
+    and the defaults; importing the guard adds both, and the registry
+    part keeps working when the guard module is not importable.
+    """
+    entries = [entry for entry, _reason in registered_protected_paths()]
+    for chunk in os.environ.get("AICODER_PROTECT_FILES", "").split(os.pathsep):
+        chunk = chunk.strip()
+        if chunk and chunk not in entries:
+            entries.append(chunk)
+    try:
+        from aicoder.plugins.file_guard import _protected_entries
+        for entry in _protected_entries():
+            if entry not in entries:
+                entries.append(entry)
+    except Exception:
+        pass
+    return entries
+
+
+def _hidden_paths() -> list:
+    """Resolved host paths that must be invisible inside the seal.
+
+    Only literal rules (glob rules name no single path) and only paths
+    that exist on the host — creating a mount target inside a read-write
+    bound host directory would leave a stray file there.
+    """
+    paths: list = []
+    for entry in _mask_rules():
+        if any(ch in entry for ch in "*?["):
+            continue
+        path = os.path.expanduser(entry)
+        if not os.path.isabs(path):
+            path = os.path.join(os.getcwd(), path)
+        path = os.path.realpath(path)
+        if path not in paths and os.path.lexists(path):
+            paths.append(path)
+    return paths
+
+
+def _hidden_mounts() -> list:
+    """bwrap args masking the protected paths (emitted AFTER every bind).
+
+    A later mount wins, so a read-write bind of cwd or HOME cannot expose
+    a protected file: a file becomes a read-only /dev/null bind (content
+    unreachable, writes fail), a directory an empty tmpfs. The name still
+    shows up in listings - hiding the name needs an overlay whiteout.
+    """
+    args: list = []
+    for path in _hidden_paths():
+        if os.path.isdir(path):
+            args += ["--tmpfs", path]
+        else:
+            args += ["--ro-bind", "/dev/null", path]
+    return args
 
 
 def _build_argv(command: str) -> list[str]:
@@ -357,6 +425,10 @@ def _build_argv(command: str) -> list[str]:
         if _GOMODCACHE:
             argv += ["--setenv", "GOMODCACHE", _GOMODCACHE]
 
+    # Last: protected paths must never be reachable, no matter which
+    # read-write bind (/tmp, cwd, /sec allow rw <dir>, gocache) covers them.
+    argv += _hidden_mounts()
+
     argv += ["/bin/bash", "-c", command]
     return argv
 
@@ -433,6 +505,8 @@ def _status() -> str:
         f"{p}({_state['binds'][p]})" for p in sorted(_state["binds"])
     ) or "(none)"
     lines.append(f"  binds: {binds}")
+    masks = " ".join(_hidden_paths()) or "(none)"
+    lines.append(f"  hidden: {masks}")
     lines.append("  badge: [S|X]  S=sealed U=unsealed  X=net off N=net on")
     lines.append("         green = safe, bold yellow = warning")
     if not bwrap_ok:
