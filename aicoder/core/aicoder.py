@@ -130,8 +130,6 @@ class AICoder:
 
     def initialize(self) -> None:
         """Initialize AI Coder components"""
-        Config.validate_config()
-
         # Set up streaming client with message history (TS calls setApiClient on messageHistory)
         self.message_history.set_api_client(self.streaming_client)
 
@@ -143,6 +141,15 @@ class AICoder:
         self.streaming_client.set_plugin_system(self.plugin_system)
 
         self.plugin_system.load_plugins()
+
+        # Plugins load BEFORE config validation so a plugin can supply a missing
+        # endpoint/key itself (own config file, wizard, ...) through the
+        # on_config_missing hook. Validation runs right after: when nothing
+        # filled the gap the usual error message prints and the process exits.
+        missing = Config.missing_config()
+        if missing:
+            self.plugin_system.call_hooks("on_config_missing", missing)
+        Config.validate_config()
 
         # Register plugin tools
         plugin_tools = self.plugin_system.get_plugin_tools()

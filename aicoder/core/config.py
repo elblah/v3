@@ -1287,6 +1287,21 @@ class Config:
         """
         return []
 
+    @staticmethod
+    def missing_config() -> List[str]:
+        """Required environment variables that are still unset.
+
+        Returns an empty list when the configuration is complete. The startup
+        `on_config_missing` plugin hook receives this list, so a plugin can set
+        the values (from its own config file or a wizard) before
+        validate_config() prints the error and exits.
+        """
+        api_provider = os.environ.get("API_PROVIDER", "").lower()
+        if api_provider == "anthropic":
+            # Anthropic uses API_ENDPOINT directly
+            return [] if os.environ.get("API_ENDPOINT") else ["API_ENDPOINT"]
+        return [] if Config.base_url() else ["API_BASE_URL"]
+
     # Validate required configuration
     @staticmethod
     def validate_config() -> None:
@@ -1294,24 +1309,23 @@ class Config:
         Validate required configuration
         
         """
-        api_provider = os.environ.get("API_PROVIDER", "").lower()
-        
-        if api_provider == "anthropic":
-            # Anthropic uses API_ENDPOINT directly
-            if not os.environ.get("API_ENDPOINT"):
-                LogUtils.error("Error: Missing required environment variable:")
-                LogUtils.error("  - API_ENDPOINT")
-                LogUtils.print("")
-                LogUtils.success("Example configuration:")
-                LogUtils.success('  export API_PROVIDER=anthropic')
-                LogUtils.success('  export API_ENDPOINT="https://api.minimax.io/anthropic/v1/messages"')
-                LogUtils.print("")
-                LogUtils.print("Optional variables:")
-                LogUtils.print('  export API_KEY="your-api-key-here"')
-                LogUtils.print('  export API_MODEL="your-model-name"')
-                LogUtils.print("  export DEBUG=1")
-                sys.exit(1)
-        elif not Config.base_url():
+        missing = Config.missing_config()
+        if not missing:
+            return
+
+        if missing == ["API_ENDPOINT"]:
+            LogUtils.error("Error: Missing required environment variable:")
+            LogUtils.error("  - API_ENDPOINT")
+            LogUtils.print("")
+            LogUtils.success("Example configuration:")
+            LogUtils.success('  export API_PROVIDER=anthropic')
+            LogUtils.success('  export API_ENDPOINT="https://api.minimax.io/anthropic/v1/messages"')
+            LogUtils.print("")
+            LogUtils.print("Optional variables:")
+            LogUtils.print('  export API_KEY="your-api-key-here"')
+            LogUtils.print('  export API_MODEL="your-model-name"')
+            LogUtils.print("  export DEBUG=1")
+        else:
             LogUtils.error("Error: Missing required environment variable:")
             LogUtils.error("  - API_BASE_URL or OPENAI_BASE_URL")
             LogUtils.print("")
@@ -1326,7 +1340,7 @@ class Config:
             LogUtils.print("  export DEBUG=1")
             LogUtils.print('  export AICODER_SYSTEM_PROMPT="your-custom-prompt"')
             LogUtils.print('  export AICODER_SYSTEM_PROMPT_APPEND="additional-instructions"')
-            sys.exit(1)
+        sys.exit(1)
 
     # Print configuration info at startup
     @staticmethod
