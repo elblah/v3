@@ -1368,6 +1368,12 @@ class Config:
         if api_provider == "anthropic":
             # Anthropic uses API_ENDPOINT directly
             return [] if os.environ.get("API_ENDPOINT") else ["API_ENDPOINT"]
+        if api_provider == "responses":
+            # Responses prefers the full endpoint URL; a base URL also works
+            # because the client appends /responses to it.
+            if os.environ.get("API_ENDPOINT") or Config.base_url():
+                return []
+            return ["API_ENDPOINT"]
         return [] if Config.base_url() else ["API_BASE_URL"]
 
     # Validate required configuration
@@ -1386,8 +1392,12 @@ class Config:
             LogUtils.error("  - API_ENDPOINT")
             LogUtils.print("")
             LogUtils.success("Example configuration:")
-            LogUtils.success('  export API_PROVIDER=anthropic')
-            LogUtils.success('  export API_ENDPOINT="https://api.minimax.io/anthropic/v1/messages"')
+            if os.environ.get("API_PROVIDER", "").lower() == "responses":
+                LogUtils.success('  export API_PROVIDER=responses')
+                LogUtils.success('  export API_ENDPOINT="https://your-api-provider.com/v1/responses"')
+            else:
+                LogUtils.success('  export API_PROVIDER=anthropic')
+                LogUtils.success('  export API_ENDPOINT="https://api.minimax.io/anthropic/v1/messages"')
             LogUtils.print("")
             LogUtils.print("Optional variables:")
             LogUtils.print('  export API_KEY="your-api-key-here"')

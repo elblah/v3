@@ -41,6 +41,23 @@ class TestMissingConfig:
         monkeypatch.setenv("API_ENDPOINT", "https://example.com/anthropic/v1/messages")
         assert Config.missing_config() == []
 
+    def test_responses_reports_api_endpoint(self, monkeypatch):
+        """The responses dialect asks for API_ENDPOINT when no URL is set"""
+        monkeypatch.setenv("API_PROVIDER", "responses")
+        assert Config.missing_config() == ["API_ENDPOINT"]
+
+    def test_responses_accepts_an_endpoint(self, monkeypatch):
+        """A stored endpoint URL is enough for the responses dialect"""
+        monkeypatch.setenv("API_PROVIDER", "responses")
+        monkeypatch.setenv("API_ENDPOINT", "https://example.com/v1/responses")
+        assert Config.missing_config() == []
+
+    def test_responses_accepts_a_base_url(self, monkeypatch):
+        """The client appends /responses, so a base URL also satisfies it"""
+        monkeypatch.setenv("API_PROVIDER", "responses")
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://example.com/v1")
+        assert Config.missing_config() == []
+
 
 class TestValidateConfigWithMissingConfig:
     """validate_config() keeps its error output and exit code"""
@@ -54,6 +71,18 @@ class TestValidateConfigWithMissingConfig:
         captured = capsys.readouterr()
         output = captured.out + captured.err
         assert "API_ENDPOINT" in output
+        assert "API_BASE_URL" not in output
+
+    def test_responses_branch_reports_the_endpoint_and_exits(self, monkeypatch, capsys):
+        """The responses example names API_PROVIDER=responses and exits with 1"""
+        monkeypatch.setenv("API_PROVIDER", "responses")
+        with pytest.raises(SystemExit) as exc:
+            Config.validate_config()
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        output = captured.out + captured.err
+        assert "API_ENDPOINT" in output
+        assert "API_PROVIDER=responses" in output
         assert "API_BASE_URL" not in output
 
     def test_default_branch_reports_base_url_and_exits(self, capsys):

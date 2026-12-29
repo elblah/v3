@@ -14,11 +14,18 @@ missing configuration in three steps:
    plain data: {"id", "label", "vars": [{"name", "prompt", "default",
    "secret"}], "test": optional callable(values) -> (ok, message),
    "protect": optional list of path rules with the provider's own credential
-   files}. The `protect` rules go to the protected-paths registry, so the
-   file_guard plugin keeps them out of the AI's reach.
+   files}. A var may also carry "choices" (list of (label, value) pairs, shown
+   as a numbered menu) and "suggest" (callable(updates) -> str, a default
+   computed from the answers given so far). The OpenAI-compatible entries use
+   both: after the base URL the wizard asks for the API style (chat
+   completions or the Responses dialect) and then offers the endpoint URL
+   built from those two answers, editable in place. The `protect` rules go to
+   the protected-paths registry, so the file_guard plugin keeps them out of
+   the AI's reach.
    Before saving, the wizard asks whether to test the endpoint (default yes).
    The provider's own `test` callable runs the probe its API needs (builtins:
-   one minimal Messages request, or one chat/completions request); providers
+   one minimal Messages request, a chat/completions request, or a request in
+   the Responses dialect when that style was chosen); providers
    without one get a generic GET probe where any HTTP answer counts as
    reachable. A failed test asks whether to save anyway (default no), so the
    user can go back to the provider menu and correct the values.
@@ -134,6 +141,44 @@ def _probe_chat_completions(values: Dict[str, str]) -> Tuple[bool, str]:
     return _post_json(url, {"Authorization": f"Bearer {key}"}, payload)
 
 
+def _suggest_endpoint(updates: Dict[str, str]) -> str:
+    """Endpoint URL suggested from the answers given so far.
+
+    Built from the base URL plus the chosen API style, so an explicitly
+    stored endpoint can never survive a style change by accident.
+    """
+    base = updates.get("OPENAI_BASE_URL") or updates.get("API_BASE_URL") or ""
+    if not base:
+        return ""
+    style = (updates.get("API_PROVIDER") or "").lower()
+    path = "/responses" if style == "responses" else "/chat/completions"
+    return base.rstrip("/") + path
+
+
+def _probe_openai_style(values: Dict[str, str]) -> Tuple[bool, str]:
+    """OpenAI-style probe that speaks the dialect chosen in the wizard."""
+    style = (values.get("API_PROVIDER") or "").lower()
+    url = values.get("API_ENDPOINT") or ""
+    if not url:
+        url = _suggest_endpoint(values)
+    key = values.get("OPENAI_API_KEY") or values.get("API_KEY") or ""
+    model = values.get("OPENAI_MODEL") or values.get("API_MODEL") or ""
+    headers = {"Authorization": f"Bearer {key}"}
+    if style == "responses":
+        payload: Dict[str, Any] = {
+            "model": model,
+            "input": _PING_PROMPT,
+            "max_output_tokens": 16,
+        }
+    else:
+        payload = {
+            "model": model,
+            "max_tokens": 1,
+            "messages": [{"role": "user", "content": _PING_PROMPT}],
+        }
+    return _post_json(url, headers, payload)
+
+
 def _default_probe(values: Dict[str, str]) -> Tuple[bool, str]:
     """Fallback for providers without their own probe: any HTTP answer counts
     as reachable (a 401/404 still proves the host is there)."""
@@ -212,13 +257,30 @@ BUILTIN_PROVIDERS: List[Dict[str, Any]] = [
     {
         "id": "openai-compatible",
         "label": "OpenAI-compatible endpoint",
-        "test": _probe_chat_completions,
+        "test": _probe_openai_style,
         "vars": [
             {
                 "name": "OPENAI_BASE_URL",
                 "prompt": "Base URL",
                 "default": "https://api.openai.com/v1",
                 "secret": False,
+            },
+            {
+                "name": "API_PROVIDER",
+                "prompt": "API style",
+                "default": "",
+                "secret": False,
+                "choices": [
+                    ("chat completions", ""),
+                    ("responses", "responses"),
+                ],
+            },
+            {
+                "name": "API_ENDPOINT",
+                "prompt": "Endpoint URL",
+                "default": "",
+                "secret": False,
+                "suggest": _suggest_endpoint,
             },
             {
                 "name": "OPENAI_API_KEY",
@@ -237,13 +299,30 @@ BUILTIN_PROVIDERS: List[Dict[str, Any]] = [
     {
         "id": "custom",
         "label": "Custom / generic endpoint",
-        "test": _probe_chat_completions,
+        "test": _probe_openai_style,
         "vars": [
             {
                 "name": "API_BASE_URL",
                 "prompt": "Base URL",
                 "default": "",
                 "secret": False,
+            },
+            {
+                "name": "API_PROVIDER",
+                "prompt": "API style",
+                "default": "",
+                "secret": False,
+                "choices": [
+                    ("chat completions", ""),
+                    ("responses", "responses"),
+                ],
+            },
+            {
+                "name": "API_ENDPOINT",
+                "prompt": "Endpoint URL",
+                "default": "",
+                "secret": False,
+                "suggest": _suggest_endpoint,
             },
             {
                 "name": "API_KEY",
@@ -434,12 +513,25 @@ def _normalize_provider(item: Any) -> Optional[Dict[str, Any]]:
         name = var.get("name")
         if not name or not isinstance(name, str):
             continue
-        variables.append({
+        entry: Dict[str, Any] = {
             "name": name,
             "prompt": var.get("prompt") or name,
             "default": var.get("default") or "",
             "secret": bool(var.get("secret")),
-        })
+        }
+        choices_raw = var.get("choices")
+        if isinstance(choices_raw, (list, tuple)):
+            choices: List[Tuple[str, str]] = []
+            for choice in choices_raw:
+                if isinstance(choice, (list, tuple)) and len(choice) == 2:
+                    choices.append((str(choice[0]), str(choice[1])))
+                elif isinstance(choice, str):
+                    choices.append((choice, choice))
+            if choices:
+                entry["choices"] = choices
+        if callable(var.get("suggest")):
+            entry["suggest"] = var["suggest"]
+        variables.append(entry)
     if not variables:
         return None
     provider_id = item.get("id") or str(label).strip().lower().replace(" ", "-")
@@ -551,12 +643,41 @@ def _confirm(prompt_text: str, default: bool) -> Optional[bool]:
         print("Please answer yes or no.")
 
 
+def _ask_choice(var: Dict[str, Any], choices: List[Tuple[str, str]]) -> Optional[str]:
+    """Numbered choice prompt; an empty answer takes the first entry. None on EOF."""
+    title = var.get("prompt") or var["name"]
+    print(f"{title}:")
+    for index, (label, _value) in enumerate(choices, 1):
+        print(f"  {index}. {label}")
+    while True:
+        raw = _read_input(f"Select [1-{len(choices)}] (1): ")
+        if raw is None:
+            return None
+        raw = raw.strip()
+        if not raw:
+            return choices[0][1]
+        try:
+            picked = int(raw)
+        except ValueError:
+            print(f"Please enter a number between 1 and {len(choices)}.")
+            continue
+        if picked < 1 or picked > len(choices):
+            print(f"Please enter a number between 1 and {len(choices)}.")
+            continue
+        return choices[picked - 1][1]
+
+
 def _effective_values(provider: Dict[str, Any], updates: Dict[str, str]) -> Dict[str, str]:
     """Values as they would be after saving: new input, then env, then default."""
     values: Dict[str, str] = {}
     for var in provider.get("vars", []):
         name = var["name"]
-        values[name] = updates.get(name) or os.environ.get(name) or var.get("default", "")
+        # A key present in updates wins even when it is empty: the empty value
+        # is a real answer (default dialect), not a missing one.
+        if name in updates:
+            values[name] = updates[name]
+        else:
+            values[name] = os.environ.get(name) or var.get("default", "")
     for name, value in updates.items():
         values.setdefault(name, value)
     return values
@@ -617,7 +738,23 @@ def run_wizard(providers: Iterable[Dict[str, Any]]) -> Optional[Dict[str, str]]:
         updates: Dict[str, str] = {}
         for var in provider["vars"]:
             name = var["name"]
+            choices = var.get("choices")
+            if choices:
+                picked = _ask_choice(var, choices)
+                if picked is None:
+                    return None
+                # Stored even when empty: the empty value IS the default dialect.
+                updates[name] = picked
+                continue
             current = os.environ.get(name) or var.get("default", "")
+            suggest = var.get("suggest")
+            if callable(suggest):
+                # A suggestion derived from the previous answers replaces any
+                # value left over from an earlier configuration.
+                try:
+                    current = suggest(updates) or current
+                except Exception:
+                    pass
             suffix = f" [{current}]" if current else ""
             prompt_text = f"{var.get('prompt') or name}{suffix}: "
             while True:

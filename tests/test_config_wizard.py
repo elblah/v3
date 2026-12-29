@@ -322,11 +322,14 @@ def test_run_wizard_reprompts_on_invalid_choice(monkeypatch, capsys):
 
 
 def test_run_wizard_collects_values_using_defaults(monkeypatch):
-    # openai-compatible is entry 3; empty answers keep the defaults
-    _feed_input(monkeypatch, ["3", "https://example.test/v1", "sk-test", "gpt-x", "n"])
+    # openai-compatible is entry 3; empty answers keep the defaults.
+    # Order: base URL, API style, endpoint URL, key, model, test?
+    _feed_input(monkeypatch, ["3", "https://example.test/v1", "", "", "sk-test", "gpt-x", "n"])
     updates = cw.run_wizard(cw.BUILTIN_PROVIDERS)
     assert updates == {
         "OPENAI_BASE_URL": "https://example.test/v1",
+        "API_PROVIDER": "",
+        "API_ENDPOINT": "https://example.test/v1/chat/completions",
         "OPENAI_API_KEY": "sk-test",
         "OPENAI_MODEL": "gpt-x",
     }
@@ -346,10 +349,12 @@ def test_run_wizard_returns_none_when_input_ends_midway(monkeypatch):
 
 def test_run_wizard_reprompts_on_value_without_url_scheme(monkeypatch, capsys):
     # "sss" is not a URL: the same question is asked again.
-    _feed_input(monkeypatch, ["3", "sss", "https://ok.test/v1", "sk-test", "gpt-x", "n"])
+    _feed_input(monkeypatch, ["3", "sss", "https://ok.test/v1", "1", "", "sk-test", "gpt-x", "n"])
     updates = cw.run_wizard(cw.BUILTIN_PROVIDERS)
     assert updates == {
         "OPENAI_BASE_URL": "https://ok.test/v1",
+        "API_PROVIDER": "",
+        "API_ENDPOINT": "https://ok.test/v1/chat/completions",
         "OPENAI_API_KEY": "sk-test",
         "OPENAI_MODEL": "gpt-x",
     }
@@ -358,9 +363,35 @@ def test_run_wizard_reprompts_on_value_without_url_scheme(monkeypatch, capsys):
 
 def test_run_wizard_url_check_ignores_non_url_variables(monkeypatch):
     # API_MODEL / keys are free text and must not be rejected.
-    _feed_input(monkeypatch, ["4", "https://ok.test/v1", "pk", "plain-model-name", "n"])
+    _feed_input(monkeypatch, ["4", "https://ok.test/v1", "2", "", "pk", "plain-model-name", "n"])
     updates = cw.run_wizard(cw.BUILTIN_PROVIDERS)
     assert updates["API_MODEL"] == "plain-model-name"
+
+
+def test_run_wizard_asks_api_style_and_suggests_the_endpoint(monkeypatch, capsys):
+    # entry 4 = custom: base URL, API style, endpoint URL, key, model, test?
+    _feed_input(monkeypatch, ["4", "https://ok.test/v1", "bad", "2", "", "pk", "model-y", "n"])
+    updates = cw.run_wizard(cw.BUILTIN_PROVIDERS)
+    assert updates["API_PROVIDER"] == "responses"
+    assert updates["API_ENDPOINT"] == "https://ok.test/v1/responses"
+    out = capsys.readouterr().out
+    assert "chat completions" in out and "responses" in out
+    assert "Please enter a number between 1 and 2." in out
+
+
+def test_run_wizard_lets_the_suggested_endpoint_be_edited(monkeypatch):
+    _feed_input(monkeypatch, [
+        "3", "https://ok.test/v1", "2", "https://edge.test/custom/responses",
+        "sk-test", "gpt-x", "n",
+    ])
+    updates = cw.run_wizard(cw.BUILTIN_PROVIDERS)
+    assert updates["API_ENDPOINT"] == "https://edge.test/custom/responses"
+    assert updates["OPENAI_BASE_URL"] == "https://ok.test/v1"
+
+
+def test_run_wizard_returns_none_when_input_ends_at_the_style_prompt(monkeypatch):
+    _feed_input(monkeypatch, ["3", "https://example.test/v1", ""])
+    assert cw.run_wizard(cw.BUILTIN_PROVIDERS) is None
 
 
 def test_is_url_accepts_scheme_and_host_only():
@@ -427,7 +458,7 @@ def test_interactive_hook_applies_and_persists_values(tmp_path, monkeypatch, cap
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cw, "env_file_candidates", lambda: [local, tmp_path / "user-env"])
     monkeypatch.setattr(cw, "_is_interactive", lambda *a, **k: True)
-    _feed_input(monkeypatch, ["3", "https://api.example.test/v1", "sk-abc", "model-x", "n"])
+    _feed_input(monkeypatch, ["3", "https://api.example.test/v1", "2", "", "sk-abc", "model-x", "n"])
 
     ctx = FakeCtx()
     cw.create_plugin(ctx)
@@ -478,8 +509,9 @@ def test_interactive_hook_warns_when_provider_dialect_changes(tmp_path, monkeypa
 def test_builtin_providers_carry_their_own_probe():
     by_id = {p["id"]: p for p in cw.BUILTIN_PROVIDERS}
     assert by_id["anthropic"]["test"] is cw._probe_anthropic
-    for provider_id in ("nvidia-nim", "openai-compatible", "custom"):
-        assert by_id[provider_id]["test"] is cw._probe_chat_completions
+    assert by_id["nvidia-nim"]["test"] is cw._probe_chat_completions
+    for provider_id in ("openai-compatible", "custom"):
+        assert by_id[provider_id]["test"] is cw._probe_openai_style
 
 
 def test_normalize_provider_keeps_callable_test_and_drops_others():
@@ -546,6 +578,83 @@ def test_probe_chat_completions_appends_the_chat_path(monkeypatch):
     assert headers["Authorization"] == "Bearer sk-test"
     assert payload["model"] == "gpt-x"
     assert payload["messages"] == [{"role": "user", "content": cw._PING_PROMPT}]
+
+
+def test_probe_openai_style_speaks_the_responses_dialect(monkeypatch):
+    calls = []
+
+    def fake_post(url, headers, payload):
+        calls.append((url, headers, payload))
+        return True, "HTTP 200"
+
+    monkeypatch.setattr(cw, "_post_json", fake_post)
+    ok, message = cw._probe_openai_style({
+        "API_PROVIDER": "responses",
+        "API_ENDPOINT": "https://api.example.test/v1/responses",
+        "OPENAI_API_KEY": "sk-test",
+        "OPENAI_MODEL": "gpt-x",
+    })
+    assert (ok, message) == (True, "HTTP 200")
+    url, headers, payload = calls[0]
+    assert url == "https://api.example.test/v1/responses"
+    assert headers["Authorization"] == "Bearer sk-test"
+    assert payload["model"] == "gpt-x"
+    assert payload["input"] == cw._PING_PROMPT
+    assert payload["max_output_tokens"] == 16
+    assert "messages" not in payload
+
+
+def test_probe_openai_style_defaults_to_chat_completions(monkeypatch):
+    calls = []
+
+    def fake_post(url, headers, payload):
+        calls.append((url, headers, payload))
+        return True, "HTTP 200"
+
+    monkeypatch.setattr(cw, "_post_json", fake_post)
+    cw._probe_openai_style({
+        "API_PROVIDER": "",
+        "OPENAI_BASE_URL": "https://api.example.test/v1/",
+        "OPENAI_API_KEY": "sk-test",
+        "OPENAI_MODEL": "gpt-x",
+    })
+    url, _headers, payload = calls[0]
+    assert url == "https://api.example.test/v1/chat/completions"
+    assert payload["messages"] == [{"role": "user", "content": cw._PING_PROMPT}]
+    assert payload["max_tokens"] == 1
+    assert "input" not in payload
+
+
+def test_suggest_endpoint_follows_the_chosen_style():
+    assert cw._suggest_endpoint({
+        "OPENAI_BASE_URL": "https://api.example.test/v1/",
+        "API_PROVIDER": "",
+    }) == "https://api.example.test/v1/chat/completions"
+    assert cw._suggest_endpoint({
+        "API_BASE_URL": "https://api.example.test/v1",
+        "API_PROVIDER": "responses",
+    }) == "https://api.example.test/v1/responses"
+    assert cw._suggest_endpoint({"API_PROVIDER": "responses"}) == ""
+
+
+def test_normalize_provider_keeps_choices_and_suggest():
+    def suggest(updates):
+        return "https://x.test"
+
+    provider = cw._normalize_provider({
+        "id": "x",
+        "label": "X",
+        "vars": [
+            {"name": "API_PROVIDER", "choices": [("chat completions", ""), "responses"]},
+            {"name": "API_ENDPOINT", "suggest": suggest},
+            {"name": "API_KEY", "choices": "not a list", "suggest": "nope"},
+        ],
+    })
+    choices_vars = provider["vars"][0]["choices"]
+    assert choices_vars == [("chat completions", ""), ("responses", "responses")]
+    assert provider["vars"][1]["suggest"] is suggest
+    assert "choices" not in provider["vars"][2]
+    assert "suggest" not in provider["vars"][2]
 
 
 def test_post_json_uses_client_user_agent_and_custom_headers(monkeypatch):
@@ -761,6 +870,18 @@ def test_effective_values_prefers_new_input_then_env_then_default(monkeypatch):
     assert values["API_BASE_URL"] == "https://typed.test/v1"
     assert values["API_MODEL"] == "from-env"
     assert values["API_KEY"] == ""
+
+
+def test_effective_values_keeps_an_explicit_empty_choice(monkeypatch):
+    """An empty answer (default dialect) must not fall back to a stale env value."""
+    monkeypatch.setenv("API_PROVIDER", "responses")
+    provider = {
+        "vars": [
+            {"name": "API_PROVIDER", "default": "", "choices": [("chat completions", "")]},
+        ],
+    }
+    values = cw._effective_values(provider, {"API_PROVIDER": ""})
+    assert values["API_PROVIDER"] == ""
 
 
 # ---------------------------------------------------------------------------
