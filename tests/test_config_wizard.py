@@ -548,6 +548,50 @@ def test_probe_chat_completions_appends_the_chat_path(monkeypatch):
     assert payload["messages"] == [{"role": "user", "content": cw._PING_PROMPT}]
 
 
+def test_post_json_uses_client_user_agent_and_custom_headers(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["headers"] = request.header_items()
+        return _FakeResponse()
+
+    monkeypatch.setattr(cw.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setenv("AICODER_HTTP_HEADERS", "X-Custom: yes\nUser-Agent: custom-agent")
+    ok, message = cw._post_json("https://example.test/v1", {"Authorization": "Bearer sk"}, {})
+    assert (ok, message) == (True, "HTTP 200")
+    headers = {key.lower(): value for key, value in captured["headers"]}
+    assert headers["authorization"] == "Bearer sk"
+    assert headers["user-agent"] == "custom-agent"
+    assert headers["x-custom"] == "yes"
+
+
+def test_post_json_default_user_agent(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["headers"] = {key.lower(): value for key, value in request.header_items()}
+        return _FakeResponse()
+
+    monkeypatch.delenv("AICODER_HTTP_HEADERS", raising=False)
+    monkeypatch.setattr(cw.urllib.request, "urlopen", fake_urlopen)
+    ok, _ = cw._post_json("https://example.test/v1", {}, {})
+    assert ok is True
+    assert captured["headers"]["user-agent"] == "Mozilla/5.0"
+
+
+class _FakeResponse:
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, n):
+        return b"{}"
+
+
 def test_post_json_reports_network_errors(monkeypatch):
     def boom(*args, **kwargs):
         raise OSError("network unreachable")

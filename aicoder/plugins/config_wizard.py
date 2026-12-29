@@ -72,11 +72,23 @@ def _post_json(url: str, headers: Dict[str, str], payload: Dict[str, Any]) -> Tu
     if not url:
         return False, "no URL configured"
     body = json.dumps(payload).encode("utf-8")
+    # Match the API clients' User-Agent: some gateways reject Python-urllib's
+    # default agent with 403/1010 before inspecting the credentials.
+    request_headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0",
+        **headers,
+    }
+    try:
+        from aicoder.core.config import Config
+        request_headers.update(Config.http_headers())
+    except Exception:
+        pass
     request = urllib.request.Request(
         url,
         data=body,
         method="POST",
-        headers={"Content-Type": "application/json", **headers},
+        headers=request_headers,
     )
     try:
         with urllib.request.urlopen(request, timeout=_TEST_TIMEOUT) as response:
