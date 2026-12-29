@@ -20,6 +20,11 @@ AND everything under it (if it is a dir), a path with glob chars
 
     AICODER_PROTECT_FILES="/etc/hosts:~/.ssh:secrets/*.env"
 
+Plugins reserve their own secret config files through
+aicoder.utils.protected_paths.register_protected_path(entry, reason); those
+entries are merged with the user's list and shown by /guard as well (the
+config wizard protects the env file holding the API credentials that way).
+
 Set AICODER_FILE_GUARD=0 to disable the plugin entirely.
 
 Commands:
@@ -32,6 +37,7 @@ import shlex
 
 from aicoder.utils.bool_utils import env_bool
 from aicoder.utils.log import LogUtils
+from aicoder.utils.protected_paths import registered_protected_paths
 
 DEFAULT_PROTECTED = (
     ".aicoder/stats.log",
@@ -48,13 +54,15 @@ def _resolve(entry: str) -> str:
 
 
 def _protected_entries() -> list:
-    """Effective rules: defaults plus AICODER_PROTECT_FILES."""
+    """Effective rules: defaults, AICODER_PROTECT_FILES, plugin registrations."""
     entries = list(DEFAULT_PROTECTED)
-    extra = os.environ.get("AICODER_PROTECT_FILES", "")
-    for chunk in extra.split(os.pathsep):
+    for chunk in os.environ.get("AICODER_PROTECT_FILES", "").split(os.pathsep):
         chunk = chunk.strip()
-        if chunk:
+        if chunk and chunk not in entries:
             entries.append(chunk)
+    for entry, _reason in registered_protected_paths():
+        if entry not in entries:
+            entries.append(entry)
     return entries
 
 
@@ -73,6 +81,14 @@ def _matches(rule: str, resolved: str) -> bool:
     return resolved == target or resolved.startswith(target + "/")
 
 
+def _registered_reason(rule: str) -> str:
+    """Reason a plugin gave for its own registration, '' when unknown."""
+    for entry, reason in registered_protected_paths():
+        if entry == rule:
+            return reason
+    return ""
+
+
 def _reason(rule: str) -> str:
     """Plugins must explain themselves - shown to the AI and the user."""
     if rule in DEFAULT_PROTECTED:
@@ -80,6 +96,11 @@ def _reason(rule: str) -> str:
             "AI usage log reserved for the stats logger "
             "(AICODER_PROTECT_FILES/AICODER_FILE_GUARD can change this)"
         )
+    registered = _registered_reason(rule)
+    if registered:
+        return registered
+    if any(entry == rule for entry, _r in registered_protected_paths()):
+        return f"protected by a plugin ({rule})"
     return f"protected by the user via AICODER_PROTECT_FILES ({rule})"
 
 
@@ -139,8 +160,14 @@ def create_plugin(ctx):
         state = "on" if enabled else "off (AICODER_FILE_GUARD=0)"
         LogUtils.print(f"Guard: {state}")
         LogUtils.print("Protected paths (AI read/write tools are refused):")
+        registered = dict(registered_protected_paths())
         for rule in _protected_entries():
-            tag = " (default)" if rule in DEFAULT_PROTECTED else ""
+            if rule in DEFAULT_PROTECTED:
+                tag = " (default)"
+            elif rule in registered:
+                tag = f" (plugin: {registered[rule] or 'no reason given'})"
+            else:
+                tag = ""
             LogUtils.print(f"  {rule} -> {_resolve(rule)}{tag}")
         LogUtils.print(
             "\nAdd your own with AICODER_PROTECT_FILES "

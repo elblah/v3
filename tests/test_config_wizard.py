@@ -7,6 +7,11 @@ import stat
 import pytest
 
 from aicoder.plugins import config_wizard as cw
+from aicoder.utils.protected_paths import (
+    clear_protected_paths,
+    register_protected_path,
+    registered_protected_paths,
+)
 
 ENV_KEYS = [
     "API_BASE_URL",
@@ -37,6 +42,17 @@ def clean_env():
             os.environ.pop(key, None)
         else:
             os.environ[key] = value
+
+
+@pytest.fixture(autouse=True)
+def clean_registry():
+    """Keep protected-path registrations from leaking between tests."""
+    snapshot = registered_protected_paths()
+    clear_protected_paths()
+    yield
+    clear_protected_paths()
+    for entry, reason in snapshot:
+        register_protected_path(entry, reason)
 
 
 class FakeStream:
@@ -307,7 +323,7 @@ def test_run_wizard_reprompts_on_invalid_choice(monkeypatch, capsys):
 
 def test_run_wizard_collects_values_using_defaults(monkeypatch):
     # openai-compatible is entry 3; empty answers keep the defaults
-    _feed_input(monkeypatch, ["3", "https://example.test/v1", "sk-test", "gpt-x"])
+    _feed_input(monkeypatch, ["3", "https://example.test/v1", "sk-test", "gpt-x", "n"])
     updates = cw.run_wizard(cw.BUILTIN_PROVIDERS)
     assert updates == {
         "OPENAI_BASE_URL": "https://example.test/v1",
@@ -317,7 +333,7 @@ def test_run_wizard_collects_values_using_defaults(monkeypatch):
 
 
 def test_run_wizard_keeps_default_when_answer_blank(monkeypatch):
-    _feed_input(monkeypatch, ["2", "", "", ""])  # nvidia-nim, accept defaults
+    _feed_input(monkeypatch, ["2", "", "", "", "n"])  # nvidia-nim, accept defaults
     updates = cw.run_wizard(cw.BUILTIN_PROVIDERS)
     assert updates["OPENAI_BASE_URL"] == "https://integrate.api.nvidia.com/v1"
     assert "OPENAI_API_KEY" not in updates
@@ -330,7 +346,7 @@ def test_run_wizard_returns_none_when_input_ends_midway(monkeypatch):
 
 def test_run_wizard_reprompts_on_value_without_url_scheme(monkeypatch, capsys):
     # "sss" is not a URL: the same question is asked again.
-    _feed_input(monkeypatch, ["3", "sss", "https://ok.test/v1", "sk-test", "gpt-x"])
+    _feed_input(monkeypatch, ["3", "sss", "https://ok.test/v1", "sk-test", "gpt-x", "n"])
     updates = cw.run_wizard(cw.BUILTIN_PROVIDERS)
     assert updates == {
         "OPENAI_BASE_URL": "https://ok.test/v1",
@@ -342,7 +358,7 @@ def test_run_wizard_reprompts_on_value_without_url_scheme(monkeypatch, capsys):
 
 def test_run_wizard_url_check_ignores_non_url_variables(monkeypatch):
     # API_MODEL / keys are free text and must not be rejected.
-    _feed_input(monkeypatch, ["4", "https://ok.test/v1", "pk", "plain-model-name"])
+    _feed_input(monkeypatch, ["4", "https://ok.test/v1", "pk", "plain-model-name", "n"])
     updates = cw.run_wizard(cw.BUILTIN_PROVIDERS)
     assert updates["API_MODEL"] == "plain-model-name"
 
@@ -411,7 +427,7 @@ def test_interactive_hook_applies_and_persists_values(tmp_path, monkeypatch, cap
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cw, "env_file_candidates", lambda: [local, tmp_path / "user-env"])
     monkeypatch.setattr(cw, "_is_interactive", lambda *a, **k: True)
-    _feed_input(monkeypatch, ["3", "https://api.example.test/v1", "sk-abc", "model-x"])
+    _feed_input(monkeypatch, ["3", "https://api.example.test/v1", "sk-abc", "model-x", "n"])
 
     ctx = FakeCtx()
     cw.create_plugin(ctx)
@@ -446,10 +462,320 @@ def test_interactive_hook_warns_when_provider_dialect_changes(tmp_path, monkeypa
     monkeypatch.setattr(cw, "_is_interactive", lambda *a, **k: True)
     monkeypatch.setattr(cw, "_PROVIDER_AT_IMPORT", "")
     monkeypatch.setenv("API_PROVIDER", "anthropic")
-    _feed_input(monkeypatch, ["1", "anthropic", "https://api.anthropic.com/v1/messages", "sk-ant", "claude"])
+    _feed_input(monkeypatch, ["1", "anthropic", "https://api.anthropic.com/v1/messages", "sk-ant", "claude", "n"])
     ctx = FakeCtx()
     cw.create_plugin(ctx)
 
     ctx.hooks["on_config_missing"][0](["API_ENDPOINT"])
 
     assert "Restart aicoder to apply the provider dialect change." in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# endpoint test before saving
+# ---------------------------------------------------------------------------
+
+def test_builtin_providers_carry_their_own_probe():
+    by_id = {p["id"]: p for p in cw.BUILTIN_PROVIDERS}
+    assert by_id["anthropic"]["test"] is cw._probe_anthropic
+    for provider_id in ("nvidia-nim", "openai-compatible", "custom"):
+        assert by_id[provider_id]["test"] is cw._probe_chat_completions
+
+
+def test_normalize_provider_keeps_callable_test_and_drops_others():
+    def probe(values):
+        return True, "fine"
+
+    provider = cw._normalize_provider({
+        "id": "x",
+        "label": "X",
+        "vars": [{"name": "API_KEY"}],
+        "test": probe,
+    })
+    assert provider["test"] is probe
+
+    junk = cw._normalize_provider({
+        "id": "y",
+        "label": "Y",
+        "vars": [{"name": "API_KEY"}],
+        "test": "not a function",
+    })
+    assert "test" not in junk
+
+
+def test_probe_anthropic_posts_a_minimal_messages_request(monkeypatch):
+    calls = []
+
+    def fake_post(url, headers, payload):
+        calls.append((url, headers, payload))
+        return True, "HTTP 200"
+
+    monkeypatch.setattr(cw, "_post_json", fake_post)
+    ok, message = cw._probe_anthropic({
+        "API_ENDPOINT": "https://api.example.test/v1/messages",
+        "API_KEY": "sk-ant",
+        "API_MODEL": "claude-x",
+    })
+    assert (ok, message) == (True, "HTTP 200")
+    url, headers, payload = calls[0]
+    assert url == "https://api.example.test/v1/messages"
+    assert headers["x-api-key"] == "sk-ant"
+    assert headers["anthropic-version"] == "2023-06-01"
+    assert payload["model"] == "claude-x"
+    assert payload["max_tokens"] == 1
+    assert payload["messages"] == [{"role": "user", "content": cw._PING_PROMPT}]
+
+
+def test_probe_chat_completions_appends_the_chat_path(monkeypatch):
+    calls = []
+
+    def fake_post(url, headers, payload):
+        calls.append((url, headers, payload))
+        return False, "HTTP 401 Unauthorized"
+
+    monkeypatch.setattr(cw, "_post_json", fake_post)
+    ok, message = cw._probe_chat_completions({
+        "OPENAI_BASE_URL": "https://api.example.test/v1/",
+        "OPENAI_API_KEY": "sk-test",
+        "OPENAI_MODEL": "gpt-x",
+    })
+    assert ok is False
+    assert "401" in message
+    url, headers, payload = calls[0]
+    assert url == "https://api.example.test/v1/chat/completions"
+    assert headers["Authorization"] == "Bearer sk-test"
+    assert payload["model"] == "gpt-x"
+    assert payload["messages"] == [{"role": "user", "content": cw._PING_PROMPT}]
+
+
+def test_post_json_reports_network_errors(monkeypatch):
+    def boom(*args, **kwargs):
+        raise OSError("network unreachable")
+
+    monkeypatch.setattr(cw.urllib.request, "urlopen", boom)
+    ok, message = cw._post_json("https://example.test/v1", {}, {})
+    assert ok is False
+    assert "OSError: network unreachable" in message
+
+
+def test_post_json_without_url_fails_fast():
+    ok, message = cw._post_json("", {}, {})
+    assert ok is False
+    assert "no URL" in message
+
+
+def test_test_provider_uses_own_probe_and_coerces_results():
+    assert cw.test_provider({"test": lambda v: True}, {}) == (True, "")
+    assert cw.test_provider({"test": lambda v: (False, "nope")}, {}) == (False, "nope")
+    assert cw.test_provider({"test": lambda v: {"ok": True, "message": "yay"}}, {}) == (True, "yay")
+    assert cw.test_provider({"test": lambda v: "boom"}, {}) == (False, "boom")
+
+
+def test_test_provider_catches_probe_exceptions():
+    def exploding(values):
+        raise RuntimeError("kaboom")
+
+    ok, message = cw.test_provider({"test": exploding}, {})
+    assert ok is False
+    assert "kaboom" in message
+
+
+def test_test_provider_falls_back_to_default_probe(monkeypatch):
+    seen = {}
+
+    def fake_default(values):
+        seen.update(values)
+        return True, "HTTP 200 (endpoint reachable)"
+
+    monkeypatch.setattr(cw, "_default_probe", fake_default)
+    ok, message = cw.test_provider({"vars": []}, {"API_BASE_URL": "https://x.test"})
+    assert ok is True
+    assert seen == {"API_BASE_URL": "https://x.test"}
+
+
+def test_confirm_defaults_and_reprompt(monkeypatch, capsys):
+    prompts = []
+    answers = iter(["", "maybe", "y"])
+
+    def fake_input(prompt=""):
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr(builtins, "input", fake_input)
+    assert cw._confirm("Test?", default=True) is True     # blank takes default
+    assert cw._confirm("Save anyway?", default=False) is True  # reprompt, then y
+    out = capsys.readouterr().out
+    assert "Please answer yes or no" in out
+    assert "[Y/n]" in prompts[0]
+    assert "[y/N]" in prompts[1]
+
+
+def test_confirm_returns_none_on_eof(monkeypatch):
+    _feed_input(monkeypatch, [])
+    assert cw._confirm("Test?", default=True) is None
+
+
+def test_wizard_offers_endpoint_test_defaulting_to_yes(monkeypatch, capsys):
+    tested = []
+
+    def probe(values):
+        tested.append(values)
+        return True, "HTTP 200"
+
+    providers = [{
+        "id": "p",
+        "label": "P",
+        "vars": [{"name": "API_BASE_URL", "prompt": "URL", "default": "", "secret": False}],
+        "test": probe,
+    }]
+    # entries: choice, url, answer to the test question (blank = default yes)
+    _feed_input(monkeypatch, ["1", "https://ok.test/v1", ""])
+    updates = cw.run_wizard(providers)
+    assert updates == {"API_BASE_URL": "https://ok.test/v1"}
+    assert tested and tested[0]["API_BASE_URL"] == "https://ok.test/v1"
+    assert "Endpoint test: OK" in capsys.readouterr().out
+
+
+def test_wizard_failed_test_lets_user_go_back_to_the_menu(monkeypatch, capsys):
+    attempts = []
+
+    def probe(values):
+        attempts.append(values["API_BASE_URL"])
+        if len(attempts) == 1:
+            return False, "HTTP 401 Unauthorized"
+        return True, "HTTP 200"
+
+    providers = [{
+        "id": "p",
+        "label": "P",
+        "vars": [{"name": "API_BASE_URL", "prompt": "URL", "default": "", "secret": False}],
+        "test": probe,
+    }]
+    # first round: bad URL, test fails, decline saving; second round: fixed URL
+    _feed_input(monkeypatch, [
+        "1", "https://bad.test/v1", "",
+        "n",                       # save anyway? -> no, back to the menu
+        "1", "https://good.test/v1", "",
+    ])
+    updates = cw.run_wizard(providers)
+    assert updates == {"API_BASE_URL": "https://good.test/v1"}
+    assert attempts == ["https://bad.test/v1", "https://good.test/v1"]
+    out = capsys.readouterr().out
+    assert "Endpoint test: FAILED" in out
+    assert "Endpoint test: OK" in out
+
+
+def test_wizard_failed_test_can_be_saved_anyway(monkeypatch, capsys):
+    providers = [{
+        "id": "p",
+        "label": "P",
+        "vars": [{"name": "API_BASE_URL", "prompt": "URL", "default": "", "secret": False}],
+        "test": lambda values: (False, "HTTP 500"),
+    }]
+    # blank = test (default yes), then y = save anyway (default is no)
+    _feed_input(monkeypatch, ["1", "https://bad.test/v1", "", "y"])
+    updates = cw.run_wizard(providers)
+    assert updates == {"API_BASE_URL": "https://bad.test/v1"}
+    assert "Endpoint test: FAILED" in capsys.readouterr().out
+
+
+def test_wizard_can_skip_the_test(monkeypatch):
+    tested = []
+    providers = [{
+        "id": "p",
+        "label": "P",
+        "vars": [{"name": "API_BASE_URL", "prompt": "URL", "default": "", "secret": False}],
+        "test": lambda values: tested.append(values) or (True, "HTTP 200"),
+    }]
+    _feed_input(monkeypatch, ["1", "https://ok.test/v1", "n"])
+    updates = cw.run_wizard(providers)
+    assert updates == {"API_BASE_URL": "https://ok.test/v1"}
+    assert tested == []
+
+
+def test_wizard_eof_at_the_test_question_returns_none(monkeypatch):
+    providers = [{
+        "id": "p",
+        "label": "P",
+        "vars": [{"name": "API_BASE_URL", "prompt": "URL", "default": "", "secret": False}],
+        "test": lambda values: (True, "HTTP 200"),
+    }]
+    _feed_input(monkeypatch, ["1", "https://ok.test/v1"])
+    assert cw.run_wizard(providers) is None
+
+
+def test_effective_values_prefers_new_input_then_env_then_default(monkeypatch):
+    monkeypatch.setenv("API_MODEL", "from-env")
+    provider = {
+        "vars": [
+            {"name": "API_BASE_URL", "default": "https://default.test/v1"},
+            {"name": "API_MODEL", "default": "default-model"},
+            {"name": "API_KEY", "default": ""},
+        ],
+    }
+    values = cw._effective_values(provider, {"API_BASE_URL": "https://typed.test/v1"})
+    assert values["API_BASE_URL"] == "https://typed.test/v1"
+    assert values["API_MODEL"] == "from-env"
+    assert values["API_KEY"] == ""
+
+
+# ---------------------------------------------------------------------------
+# protected paths: the wizard's env files never reach the AI
+# ---------------------------------------------------------------------------
+
+def test_register_env_protection_reserves_both_env_files():
+    cw.register_env_protection()
+    entries = dict(registered_protected_paths())
+    for rule in (".aicoder/env", "~/.config/aicoder-v3/env"):
+        assert rule in entries
+        assert "API credentials" in entries[rule]
+
+
+def test_create_plugin_registers_env_protection():
+    ctx = FakeCtx(FakeApp())
+    cw.create_plugin(ctx)
+    entries = dict(registered_protected_paths())
+    assert ".aicoder/env" in entries
+    assert "~/.config/aicoder-v3/env" in entries
+    assert "config_provider_list" in ctx.hooks
+    assert "on_config_missing" in ctx.hooks
+
+
+def test_normalize_provider_keeps_protect_entries():
+    provider = cw._normalize_provider({
+        "id": "p",
+        "label": "P",
+        "vars": [{"name": "API_KEY", "prompt": "Key", "default": "", "secret": True}],
+        "protect": [" ~/.p/creds ", "", 42, ".p/token"],
+    })
+    assert provider["protect"] == ["~/.p/creds", ".p/token"]
+
+
+def test_normalize_provider_drops_empty_protect_list():
+    provider = cw._normalize_provider({
+        "id": "p",
+        "label": "P",
+        "vars": [{"name": "API_KEY", "prompt": "Key", "default": "", "secret": True}],
+        "protect": ["", "   ", None],
+    })
+    assert "protect" not in provider
+
+
+def test_collect_providers_registers_provider_protections():
+    hooks = FakePluginSystem(results=[[{
+        "id": "my-provider",
+        "label": "My Provider",
+        "vars": [{"name": "MY_KEY", "prompt": "Key", "default": "", "secret": True}],
+        "protect": ["~/.my-provider/creds", ".my-provider/token"],
+    }]])
+    providers = cw.collect_providers(FakeApp(hooks))
+    assert any(p["id"] == "my-provider" for p in providers)
+    entries = dict(registered_protected_paths())
+    assert entries["~/.my-provider/creds"] == "credentials of provider My Provider"
+    assert entries[".my-provider/token"] == "credentials of provider My Provider"
+
+
+def test_collect_providers_without_protect_leaves_registry_clean():
+    providers = cw.collect_providers(FakeApp(FakePluginSystem(results=None)))
+    assert providers  # builtins are still there
+    assert registered_protected_paths() == []

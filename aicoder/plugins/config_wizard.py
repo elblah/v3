@@ -12,12 +12,24 @@ missing configuration in three steps:
    Providers come from the `config_provider_list` hook: the builtin entries of
    this plugin plus anything contributed by other plugins. Each provider is
    plain data: {"id", "label", "vars": [{"name", "prompt", "default",
-   "secret"}]}. No network check is done when a value is entered; values of
-   variables whose name ends in _URL or _ENDPOINT only need a URL shape
-   (scheme plus host), anything else is asked again.
+   "secret"}], "test": optional callable(values) -> (ok, message),
+   "protect": optional list of path rules with the provider's own credential
+   files}. The `protect` rules go to the protected-paths registry, so the
+   file_guard plugin keeps them out of the AI's reach.
+   Before saving, the wizard asks whether to test the endpoint (default yes).
+   The provider's own `test` callable runs the probe its API needs (builtins:
+   one minimal Messages request, or one chat/completions request); providers
+   without one get a generic GET probe where any HTTP answer counts as
+   reachable. A failed test asks whether to save anyway (default no), so the
+   user can go back to the provider menu and correct the values.
+   Values of variables whose name ends in _URL or _ENDPOINT only need a URL
+   shape (scheme plus host), anything else is asked again.
 3. Persist the entered values to an env file (mode 0600, atomic replace:
    existing keys rewritten in place, comments and unrelated lines preserved)
-   and export them in the current process so startup continues.
+   and export them in the current process so startup continues. Both env
+   files are registered as protected paths: the file_guard plugin refuses
+   AI read/write tools and blocks shell commands that name them, so the API
+   tokens never reach the AI.
 
 Non-interactive runs (pipes, redirects, EOF, Ctrl-C) never block: the wizard
 prints the missing variables plus a hint and returns, so the usual validation
@@ -29,22 +41,110 @@ takes full effect on the next start; the wizard prints a restart notice in
 that case.
 """
 
+import json
 import os
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from aicoder.utils.protected_paths import register_protected_path
+
+# Reason shown to the AI and in /guard for the env files this wizard writes.
+_ENV_PROTECT_REASON = "API credentials written by the config wizard"
 
 
 # Provider dialect in effect when this module was imported: changing it below
 # does not reload the already-imported API client class.
 _PROVIDER_AT_IMPORT = os.environ.get("API_PROVIDER", "").lower()
 
+# Seconds to wait for a single probe request.
+_TEST_TIMEOUT = 20.0
+
+# Tiny request body used by the probes: one user message, one token out.
+_PING_PROMPT = "ping"
+
+
+def _post_json(url: str, headers: Dict[str, str], payload: Dict[str, Any]) -> Tuple[bool, str]:
+    """POST a JSON body and report whether the endpoint answered with 2xx."""
+    if not url:
+        return False, "no URL configured"
+    body = json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/json", **headers},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=_TEST_TIMEOUT) as response:
+            response.read(200)
+            return True, f"HTTP {response.status}"
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read(300).decode("utf-8", "replace").strip()
+        except Exception:
+            detail = ""
+        message = f"HTTP {exc.code} {exc.reason}"
+        return False, f"{message}: {detail}" if detail else message
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+
+
+def _probe_anthropic(values: Dict[str, str]) -> Tuple[bool, str]:
+    """Messages API probe: one minimal message request."""
+    headers = {
+        "x-api-key": values.get("API_KEY", ""),
+        "anthropic-version": "2023-06-01",
+    }
+    payload = {
+        "model": values.get("API_MODEL", ""),
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": _PING_PROMPT}],
+    }
+    return _post_json(values.get("API_ENDPOINT", ""), headers, payload)
+
+
+def _probe_chat_completions(values: Dict[str, str]) -> Tuple[bool, str]:
+    """OpenAI-style probe: POST <base>/chat/completions."""
+    base = values.get("OPENAI_BASE_URL") or values.get("API_BASE_URL") or ""
+    key = values.get("OPENAI_API_KEY") or values.get("API_KEY") or ""
+    model = values.get("OPENAI_MODEL") or values.get("API_MODEL") or ""
+    url = base.rstrip("/") + "/chat/completions" if base else ""
+    payload = {
+        "model": model,
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": _PING_PROMPT}],
+    }
+    return _post_json(url, {"Authorization": f"Bearer {key}"}, payload)
+
+
+def _default_probe(values: Dict[str, str]) -> Tuple[bool, str]:
+    """Fallback for providers without their own probe: any HTTP answer counts
+    as reachable (a 401/404 still proves the host is there)."""
+    url = next((value for value in values.values() if "://" in value), "")
+    if not url:
+        return False, "no URL configured"
+    request = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=_TEST_TIMEOUT) as response:
+            response.read(200)
+            return True, f"HTTP {response.status}"
+    except urllib.error.HTTPError as exc:
+        return True, f"HTTP {exc.code} (endpoint reachable)"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+
+
 
 BUILTIN_PROVIDERS: List[Dict[str, Any]] = [
     {
         "id": "anthropic",
         "label": "Anthropic Messages API",
+        "test": _probe_anthropic,
         "vars": [
             {
                 "name": "API_PROVIDER",
@@ -75,6 +175,7 @@ BUILTIN_PROVIDERS: List[Dict[str, Any]] = [
     {
         "id": "nvidia-nim",
         "label": "NVIDIA NIM (OpenAI-compatible endpoint)",
+        "test": _probe_chat_completions,
         "vars": [
             {
                 "name": "OPENAI_BASE_URL",
@@ -99,6 +200,7 @@ BUILTIN_PROVIDERS: List[Dict[str, Any]] = [
     {
         "id": "openai-compatible",
         "label": "OpenAI-compatible endpoint",
+        "test": _probe_chat_completions,
         "vars": [
             {
                 "name": "OPENAI_BASE_URL",
@@ -123,6 +225,7 @@ BUILTIN_PROVIDERS: List[Dict[str, Any]] = [
     {
         "id": "custom",
         "label": "Custom / generic endpoint",
+        "test": _probe_chat_completions,
         "vars": [
             {
                 "name": "API_BASE_URL",
@@ -197,6 +300,17 @@ def load_env_files(env: Optional[Dict[str, str]] = None) -> List[Path]:
             env.setdefault(key, value)
         loaded.append(path)
     return loaded
+
+
+def register_env_protection() -> None:
+    """Keep the env files this wizard writes out of the AI's hands.
+
+    The rules are the cwd-relative and the home-relative spelling of the
+    files, so the file_guard plugin resolves them in whatever directory the
+    session runs from (they hold the API tokens the wizard collected).
+    """
+    register_protected_path(".aicoder/env", _ENV_PROTECT_REASON)
+    register_protected_path("~/.config/aicoder-v3/env", _ENV_PROTECT_REASON)
 
 
 def _quote_if_needed(value: str) -> str:
@@ -317,11 +431,39 @@ def _normalize_provider(item: Any) -> Optional[Dict[str, Any]]:
     if not variables:
         return None
     provider_id = item.get("id") or str(label).strip().lower().replace(" ", "-")
-    return {"id": str(provider_id), "label": str(label), "vars": variables}
+    provider: Dict[str, Any] = {
+        "id": str(provider_id),
+        "label": str(label),
+        "vars": variables,
+    }
+    if callable(item.get("test")):
+        provider["test"] = item["test"]
+    protect_raw = item.get("protect")
+    if isinstance(protect_raw, (list, tuple)):
+        entries = [
+            entry.strip()
+            for entry in protect_raw
+            if isinstance(entry, str) and entry.strip()
+        ]
+        if entries:
+            provider["protect"] = entries
+    return provider
+
+
+def _register_provider_protections(providers: Iterable[Dict[str, Any]]) -> None:
+    """Reserve the extra files a provider declares with its `protect` list."""
+    for provider in providers:
+        reason = f"credentials of provider {provider['label']}"
+        for entry in provider.get("protect", ()):
+            register_protected_path(entry, reason)
 
 
 def collect_providers(app: Any = None) -> List[Dict[str, Any]]:
-    """Builtin providers plus contributions from the config_provider_list hook."""
+    """Builtin providers plus contributions from the config_provider_list hook.
+
+    Every `protect` entry a provider carries is registered with the
+    protected-paths registry so file_guard keeps those files from the AI.
+    """
     providers: List[Dict[str, Any]] = []
     seen = set()
 
@@ -332,17 +474,17 @@ def collect_providers(app: Any = None) -> List[Dict[str, Any]]:
             providers.append(provider)
 
     plugin_system = getattr(app, "plugin_system", None)
-    if plugin_system is None:
-        return providers
-    try:
-        results = plugin_system.call_hooks("config_provider_list")
-    except Exception:
-        results = None
-    for item in _flatten_provider_results(results):
-        provider = _normalize_provider(item)
-        if provider and provider["id"] not in seen:
-            seen.add(provider["id"])
-            providers.append(provider)
+    if plugin_system is not None:
+        try:
+            results = plugin_system.call_hooks("config_provider_list")
+        except Exception:
+            results = None
+        for item in _flatten_provider_results(results):
+            provider = _normalize_provider(item)
+            if provider and provider["id"] not in seen:
+                seen.add(provider["id"])
+                providers.append(provider)
+    _register_provider_protections(providers)
     return providers
 
 
@@ -378,6 +520,56 @@ def _is_url(value: str) -> bool:
     """Loose URL check: scheme separator plus something after it."""
     scheme, sep, rest = value.partition("://")
     return bool(sep) and bool(scheme) and bool(rest)
+
+
+def _confirm(prompt_text: str, default: bool) -> Optional[bool]:
+    """Yes/no question; an empty answer takes the default. None on EOF."""
+    hint = "[Y/n]" if default else "[y/N]"
+    while True:
+        answer = _read_input(f"{prompt_text} {hint}: ")
+        if answer is None:
+            return None
+        answer = answer.strip().lower()
+        if not answer:
+            return default
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("n", "no"):
+            return False
+        print("Please answer yes or no.")
+
+
+def _effective_values(provider: Dict[str, Any], updates: Dict[str, str]) -> Dict[str, str]:
+    """Values as they would be after saving: new input, then env, then default."""
+    values: Dict[str, str] = {}
+    for var in provider.get("vars", []):
+        name = var["name"]
+        values[name] = updates.get(name) or os.environ.get(name) or var.get("default", "")
+    for name, value in updates.items():
+        values.setdefault(name, value)
+    return values
+
+
+def _coerce_test_result(result: Any) -> Tuple[bool, str]:
+    """Accept the shapes a provider test callable may return."""
+    if isinstance(result, (tuple, list)) and len(result) == 2:
+        return bool(result[0]), str(result[1])
+    if isinstance(result, dict):
+        return bool(result.get("ok")), str(result.get("message") or result.get("detail") or "")
+    if isinstance(result, str):
+        return False, result
+    return bool(result), ""
+
+
+def test_provider(provider: Dict[str, Any], values: Dict[str, str]) -> Tuple[bool, str]:
+    """Run the provider's own probe, or the generic reachability probe."""
+    probe = provider.get("test")
+    if callable(probe):
+        try:
+            return _coerce_test_result(probe(values))
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {exc}"
+    return _default_probe(values)
 
 
 def run_wizard(providers: Iterable[Dict[str, Any]]) -> Optional[Dict[str, str]]:
@@ -429,6 +621,21 @@ def run_wizard(providers: Iterable[Dict[str, Any]]) -> Optional[Dict[str, str]]:
                 break
             if answer:
                 updates[name] = answer
+
+        wants_test = _confirm("Test the endpoint before saving?", default=True)
+        if wants_test is None:
+            return None
+        if not wants_test:
+            return updates
+
+        ok, message = test_provider(provider, _effective_values(provider, updates))
+        print(f"Endpoint test: {'OK' if ok else 'FAILED'} - {message}")
+        if not ok:
+            save_anyway = _confirm("Save the values anyway?", default=False)
+            if save_anyway is None:
+                return None
+            if not save_anyway:
+                continue
         return updates
 
 
@@ -447,6 +654,7 @@ def missing_names() -> List[str]:
 
 def create_plugin(ctx) -> None:
     """Register the config wizard hooks."""
+    register_env_protection()
 
     def config_provider_list() -> List[Dict[str, Any]]:
         return BUILTIN_PROVIDERS

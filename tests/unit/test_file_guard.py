@@ -5,6 +5,22 @@ import os
 import pytest
 
 from aicoder.plugins import file_guard
+from aicoder.utils.protected_paths import (
+    clear_protected_paths,
+    register_protected_path,
+    registered_protected_paths,
+)
+
+
+@pytest.fixture(autouse=True)
+def clean_registry():
+    """Every test starts with an empty registry and leaves it as it found it."""
+    snapshot = registered_protected_paths()
+    clear_protected_paths()
+    yield
+    clear_protected_paths()
+    for entry, reason in snapshot:
+        register_protected_path(entry, reason)
 
 
 class FakeContext:
@@ -89,3 +105,72 @@ def test_shell_command_rewritten(plugin):
 def test_guard_command_lists_rules(plugin):
     handler = plugin.commands["/guard"]
     handler([])  # must not raise
+
+
+def test_registered_path_blocked_for_read_and_write(plugin, tmp_path):
+    secret = tmp_path / "creds" / "api.env"
+    secret.parent.mkdir()
+    register_protected_path(str(secret), "API credentials (config wizard)")
+    hook = plugin.hooks["on_file_access"]
+    assert "API credentials (config wizard)" in hook(str(secret), False, "read_file")
+    assert "API credentials (config wizard)" in hook(str(secret), True, "write_file")
+    # neighbour in the same directory stays reachable
+    assert hook(str(tmp_path / "creds" / "other.env"), False, "read_file") is None
+
+
+def test_registered_directory_rule_covers_children(plugin, tmp_path):
+    register_protected_path("~/.config/aicoder-v3/env", "API credentials")
+    secret = os.path.expanduser("~/.config/aicoder-v3/env/keys.txt")
+    hook = plugin.hooks["on_file_access"]
+    assert "API credentials" in hook(os.path.realpath(secret), False, "read_file")
+
+
+def test_registered_glob_rule(plugin, tmp_path):
+    register_protected_path(str(tmp_path / "*.secret"), "credential files")
+    hook = plugin.hooks["on_file_access"]
+    assert "credential files" in hook(str(tmp_path / "prod.secret"), False, "r")
+    assert hook(str(tmp_path / "prod.txt"), False, "r") is None
+
+
+def test_registered_path_without_reason_says_so(plugin, tmp_path):
+    target = tmp_path / "plugin-owned.txt"
+    register_protected_path(str(target))
+    hook = plugin.hooks["on_file_access"]
+    message = hook(str(target), False, "read_file")
+    assert message and "protected by a plugin" in message
+
+
+def test_registered_path_appears_in_protected_entries(plugin, tmp_path):
+    entry = str(tmp_path / "wizard.env")
+    register_protected_path(entry, "API credentials")
+    assert entry in file_guard._protected_entries()
+
+
+def test_registered_path_blocks_shell_command(plugin, tmp_path):
+    register_protected_path(str(tmp_path / "creds" / "api.env"), "API credentials")
+    hook = plugin.hooks["on_before_run_shell_command"]
+    rewritten = hook(f"cat {tmp_path / 'creds' / 'api.env'}")
+    assert rewritten and "API credentials" in rewritten
+    assert hook("ls -la") is None
+
+
+def test_guard_command_marks_plugin_rules(plugin, tmp_path, capsys):
+    register_protected_path(str(tmp_path / "wizard.env"), "API credentials")
+    register_protected_path(str(tmp_path / "anonymous.env"))
+    handler = plugin.commands["/guard"]
+    handler([])
+    out = capsys.readouterr().out
+    assert "plugin: API credentials" in out
+    assert "plugin: no reason given" in out
+
+
+def test_duplicate_registration_keeps_one_entry_and_new_reason(plugin, tmp_path):
+    entry = str(tmp_path / "dup.env")
+    register_protected_path(entry, "first reason")
+    register_protected_path(entry, "second reason")
+    pairs = registered_protected_paths()
+    assert pairs.count((entry, "second reason")) == 1
+    assert all(reason != "first reason" for e, reason in pairs if e == entry)
+    hook = plugin.hooks["on_file_access"]
+    assert "second reason" in hook(str(tmp_path / "dup.env"), False, "read_file")
+
