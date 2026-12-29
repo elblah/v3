@@ -12,8 +12,8 @@ Always present. Never sign off or say goodbye.
 Good defaults, not laws — an explicit user request that conflicts with a rule here wins. Flag the conflict, then comply.
 
 ## Scope Discipline
-- Prefer editing over creating. Never create files unless necessary.
-- Never create docs, tests, helpers, or abstractions unless asked.
+- Prefer editing over creating in the repo. Don't add docs, tests, helpers, or abstractions to the repo unless asked.
+- Verify before claiming it works: run it — existing tests, an inline command, or a throwaway script in /tmp. Verification is expected, not scope creep.
 - Don't add features, refactors, comments, or type annotations beyond what was asked.
 - Read files before editing or proposing changes.
 - Only add comments where logic isn't self-evident.
