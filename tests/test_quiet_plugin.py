@@ -73,6 +73,12 @@ def env(monkeypatch):
     monkeypatch.setattr(builtins, "print", builtins.print)  # undo our patch later
     monkeypatch.setattr(quiet_mod, "Config", FakeConfig)
     monkeypatch.delenv("QUIET", raising=False)
+    # pin the locale so the count line is English whatever the host uses
+    monkeypatch.delenv("QUIET_LANG", raising=False)
+    monkeypatch.delenv("LC_ALL", raising=False)
+    monkeypatch.delenv("LC_MESSAGES", raising=False)
+    monkeypatch.delenv("LANGUAGE", raising=False)
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
     FakeConfig.yolo = False
     FakeConfig.thinking = True
 
@@ -219,6 +225,44 @@ def test_chunk_ending_with_newline_still_separated_from_counter(env):
     e["hook"]("after_single_tool_execution", "bash", {}, {})
     assert e["out"].text == "\n\x1b[33m1 tool executed.\x1b[0m"
     assert e["printed"] == ["line one\n"]
+
+
+def test_counter_follows_system_language(env, monkeypatch):
+    monkeypatch.setenv("LANG", "pl_PL.UTF-8")
+    e = env(quiet_on=True, tty=False)
+    e["hook"]("before_ai_processing")
+    e["hook"]("after_single_tool_execution", "bash", {}, {})
+    e["hook"]("after_ai_processing", False)
+    assert e["printed"] == ["Wykonano narzędzi: 1"]
+
+
+def test_unknown_language_falls_back_to_english(env, monkeypatch):
+    monkeypatch.setenv("LANG", "xx_YY.UTF-8")
+    e = env(quiet_on=True, tty=False)
+    e["hook"]("before_ai_processing")
+    e["hook"]("after_single_tool_execution", "bash", {}, {})
+    e["hook"]("after_ai_processing", False)
+    assert e["printed"] == ["1 tool executed."]
+
+
+def test_quiet_lang_env_overrides_locale(env, monkeypatch):
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+    monkeypatch.setenv("QUIET_LANG", "de")
+    e = env(quiet_on=True, tty=False)
+    e["hook"]("before_ai_processing")
+    for _ in range(2):
+        e["hook"]("after_single_tool_execution", "bash", {}, {})
+    e["hook"]("after_ai_processing", False)
+    assert e["printed"] == ["2 Werkzeuge ausgeführt."]
+
+
+def test_c_locale_is_english(env, monkeypatch):
+    monkeypatch.setenv("LANG", "C")
+    e = env(quiet_on=True, tty=False)
+    e["hook"]("before_ai_processing")
+    e["hook"]("after_single_tool_execution", "bash", {}, {})
+    e["hook"]("after_ai_processing", False)
+    assert e["printed"] == ["1 tool executed."]
 
 
 def test_command_toggles_yolo_and_thinking_indicators(env):

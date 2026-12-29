@@ -25,9 +25,11 @@ Runtime (session-only):
     /quiet on|off|toggle
 Env:
     QUIET=1             start with quiet display ON
+    QUIET_LANG=pl       force the counter's language (default: system locale)
 """
 
 import builtins
+import os
 import re
 import sys
 
@@ -36,6 +38,42 @@ from aicoder.utils.bool_utils import env_bool, TRUTHY, FALSY
 
 _ORIG_PRINT = builtins.print  # the real print, captured before we patch it
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+# Count line per system language: (one tool, many tools).  Languages with hard
+# plural rules use a phrasing that avoids them ("tools executed: N").
+_COUNT_LABELS = {
+    "en": ("1 tool executed.", "{n} tools executed."),
+    "pl": ("Wykonano narzędzi: {n}", "Wykonano narzędzi: {n}"),
+    "de": ("1 Werkzeug ausgeführt.", "{n} Werkzeuge ausgeführt."),
+    "fr": ("1 outil exécuté.", "{n} outils exécutés."),
+    "es": ("1 herramienta ejecutada.", "{n} herramientas ejecutadas."),
+    "it": ("1 strumento eseguito.", "{n} strumenti eseguiti."),
+    "pt": ("1 ferramenta executada.", "{n} ferramentas executadas."),
+    "nl": ("1 tool uitgevoerd.", "{n} tools uitgevoerd."),
+    "ru": ("Выполнено инструментов: {n}", "Выполнено инструментов: {n}"),
+    "uk": ("Виконано інструментів: {n}", "Виконано інструментів: {n}"),
+    "cs": ("1 nástroj spuštěn.", "{n} nástrojů spuštěno."),
+    "sv": ("1 verktyg kördes.", "{n} verktyg kördes."),
+    "tr": ("1 araç çalıştırıldı.", "{n} araç çalıştırıldı."),
+    "zh": ("已执行 {n} 个工具", "已执行 {n} 个工具"),
+    "ja": ("{n} 個のツールを実行しました", "{n} 個のツールを実行しました"),
+    "ko": ("도구 {n}개 실행됨", "도구 {n}개 실행됨"),
+}
+
+
+def _detect_lang() -> str:
+    """System language as a two-letter code; QUIET_LANG wins over the locale."""
+    raw = os.environ.get("QUIET_LANG", "")
+    if not raw:
+        for var in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+            raw = os.environ.get(var, "")
+            if raw:
+                break
+    raw = raw.split(":")[0].split(".")[0].split("@")[0]
+    if not raw or raw in ("C", "POSIX"):
+        return "en"
+    lang = raw.replace("-", "_").split("_")[0].lower()
+    return lang if lang in _COUNT_LABELS else "en"
 
 
 def _is_noise(text: str) -> bool:
@@ -106,7 +144,9 @@ def create_plugin(ctx):
     builtins.print = _quiet_print
 
     def _label(total: int) -> str:
-        return f"{total} tool executed." if total == 1 else f"{total} tools executed."
+        one, many = _COUNT_LABELS[_detect_lang()]
+        template = one if total == 1 else many
+        return template.format(n=total)
 
     def _paint() -> None:
         """Repaint the live counter in place (terminal only)."""
