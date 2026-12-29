@@ -77,6 +77,10 @@ export AICODER_MEMORY_AUTOLOAD_LIMIT=2048
 # Keep "auto next forever" loop
 export AUTO_NEXT_MAX_ATTEMPTS=9999
 
+# [OVER] nudge cap: how many consecutive missing-[OVER] retries are allowed
+# before the plugin gives up (code default = 5 = the ladder length)
+export OVER_MAX_NUDGES=1
+
 # Monitor cache drops and log on screen
 export CACHE_MONITOR=1
 
