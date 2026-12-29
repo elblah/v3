@@ -328,6 +328,42 @@ def test_run_wizard_returns_none_when_input_ends_midway(monkeypatch):
     assert cw.run_wizard(cw.BUILTIN_PROVIDERS) is None
 
 
+def test_run_wizard_reprompts_on_value_without_url_scheme(monkeypatch, capsys):
+    # "sss" is not a URL: the same question is asked again.
+    _feed_input(monkeypatch, ["3", "sss", "https://ok.test/v1", "sk-test", "gpt-x"])
+    updates = cw.run_wizard(cw.BUILTIN_PROVIDERS)
+    assert updates == {
+        "OPENAI_BASE_URL": "https://ok.test/v1",
+        "OPENAI_API_KEY": "sk-test",
+        "OPENAI_MODEL": "gpt-x",
+    }
+    assert "Please enter a full URL" in capsys.readouterr().out
+
+
+def test_run_wizard_url_check_ignores_non_url_variables(monkeypatch):
+    # API_MODEL / keys are free text and must not be rejected.
+    _feed_input(monkeypatch, ["4", "https://ok.test/v1", "pk", "plain-model-name"])
+    updates = cw.run_wizard(cw.BUILTIN_PROVIDERS)
+    assert updates["API_MODEL"] == "plain-model-name"
+
+
+def test_is_url_accepts_scheme_and_host_only():
+    assert cw._is_url("https://example.test/v1") is True
+    assert cw._is_url("http://localhost:8000") is True
+    assert cw._is_url("sss") is False
+    assert cw._is_url("https://") is False
+    assert cw._is_url("://host") is False
+    assert cw._is_url("") is False
+
+
+def test_needs_url_matches_endpoint_and_base_url_names():
+    assert cw._needs_url("API_BASE_URL") is True
+    assert cw._needs_url("OPENAI_BASE_URL") is True
+    assert cw._needs_url("API_ENDPOINT") is True
+    assert cw._needs_url("API_KEY") is False
+    assert cw._needs_url("API_MODEL") is False
+
+
 # ---------------------------------------------------------------------------
 # hook wiring
 # ---------------------------------------------------------------------------

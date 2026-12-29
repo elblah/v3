@@ -12,7 +12,9 @@ missing configuration in three steps:
    Providers come from the `config_provider_list` hook: the builtin entries of
    this plugin plus anything contributed by other plugins. Each provider is
    plain data: {"id", "label", "vars": [{"name", "prompt", "default",
-   "secret"}]}. No network check is done when a value is entered.
+   "secret"}]}. No network check is done when a value is entered; values of
+   variables whose name ends in _URL or _ENDPOINT only need a URL shape
+   (scheme plus host), anything else is asked again.
 3. Persist the entered values to an env file (mode 0600, atomic replace:
    existing keys rewritten in place, comments and unrelated lines preserved)
    and export them in the current process so startup continues.
@@ -367,6 +369,17 @@ def _read_input(prompt_text: str) -> Optional[str]:
         return None
 
 
+def _needs_url(name: str) -> bool:
+    """True for variables whose value has to be a full URL."""
+    return name.endswith("_URL") or name.endswith("_ENDPOINT")
+
+
+def _is_url(value: str) -> bool:
+    """Loose URL check: scheme separator plus something after it."""
+    scheme, sep, rest = value.partition("://")
+    return bool(sep) and bool(scheme) and bool(rest)
+
+
 def run_wizard(providers: Iterable[Dict[str, Any]]) -> Optional[Dict[str, str]]:
     """Show the provider menu and collect values.
 
@@ -402,12 +415,18 @@ def run_wizard(providers: Iterable[Dict[str, Any]]) -> Optional[Dict[str, str]]:
             name = var["name"]
             current = os.environ.get(name) or var.get("default", "")
             suffix = f" [{current}]" if current else ""
-            answer = _read_input(f"{var.get('prompt') or name}{suffix}: ")
-            if answer is None:
-                return None
-            answer = answer.strip()
-            if not answer:
-                answer = current
+            prompt_text = f"{var.get('prompt') or name}{suffix}: "
+            while True:
+                answer = _read_input(prompt_text)
+                if answer is None:
+                    return None
+                answer = answer.strip()
+                if not answer:
+                    answer = current
+                if answer and _needs_url(name) and not _is_url(answer):
+                    print("Please enter a full URL, e.g. https://host/v1.")
+                    continue
+                break
             if answer:
                 updates[name] = answer
         return updates
