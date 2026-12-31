@@ -410,6 +410,52 @@ def test_vision_native_injection():
         os.unlink(img)
 
 
+def test_vision_gateway_toggle():
+    """/vision gateway off makes read_image inject natively instead of bridging."""
+    with tempfile.NamedTemporaryFile(suffix=".sh", delete=False, mode="w") as sf:
+        sf.write("#!/usr/bin/env bash\necho GATEWAY_DESC\n")
+        script = sf.name
+    os.chmod(script, 0o755)
+    img = _write_png()
+    old = os.environ.get("VISION_SCRIPT")
+    os.environ["VISION_SCRIPT"] = script
+    try:
+        from aicoder.plugins.vision import create_plugin
+        ctx = _make_vision_ctx()
+        create_plugin(ctx)
+        tool = ctx.app.tool_manager.tools["read_image"]
+        handler = ctx._commands["vision"]
+
+        # gateway on (default): stdout of the script is the description
+        result = tool["execute"]({"path": img})
+        assert "Gateway" in result["detailed"] or "GATEWAY_DESC" in result["detailed"]
+
+        msgs_before = len(ctx.app.test_messages)
+        out = handler("gateway off")
+        assert "DISABLED" in out
+        result = tool["execute"]({"path": img})
+        assert "native vision" in result["friendly"]
+        assert len(ctx.app.test_messages) == msgs_before + 1, "image injected as message"
+        assert "DISABLED" in handler("gateway status")
+        assert "DISABLED" in handler("status")
+
+        assert "ENABLED" in handler("gateway on")
+        result = tool["execute"]({"path": img})
+        assert "GATEWAY_DESC" in result["detailed"]
+        # tool still enabled/disabled independently of the gateway switch
+        assert "read_image" in ctx.app.tool_manager.tools
+    finally:
+        # restore the module-level switch for the other tests
+        from aicoder.plugins import vision as vision_mod
+        vision_mod._GATEWAY_STATE["enabled"] = True
+        os.unlink(img)
+        os.unlink(script)
+        if old is None:
+            os.environ.pop("VISION_SCRIPT", None)
+        else:
+            os.environ["VISION_SCRIPT"] = old
+
+
 def test_vision_command_toggle():
     """/vision on|off|status|help toggles the tool's availability."""
     os.environ.pop("VISION_SCRIPT", None)
@@ -617,6 +663,7 @@ def run_all_tests():
         test_vision_gateway_path,
         test_vision_native_injection,
         test_vision_command_toggle,
+        test_vision_gateway_toggle,
         test_vision_script_missing_no_autoregister,
         test_vision_max_size_env_parsing,
         test_vision_max_size_resize,

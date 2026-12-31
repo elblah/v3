@@ -151,6 +151,11 @@ def encode_image(file_path: str) -> str:
 
 _DEFAULT_MAX_SIZE = 768
 
+# Runtime gateway override (/vision gateway off): when disabled, read_image
+# ignores VISION_SCRIPT and injects the image into the current model instead
+# of handing it to the cheap vision backend.
+_GATEWAY_STATE = {"enabled": True}
+
 
 def _get_max_size() -> Optional[int]:
     """Parse VISION_MAX_SIZE (longest side). 0/negative = off; unset/invalid = default."""
@@ -639,7 +644,13 @@ def create_plugin(ctx) -> Dict[str, Any]:
         return out
 
     def _vision_script_path():
-        """Return the VISION_SCRIPT path if configured and usable, else None."""
+        """Return the VISION_SCRIPT path if configured and usable, else None.
+
+        Returns None when the gateway is switched off at runtime
+        (/vision gateway off), so read_image falls back to native injection.
+        """
+        if not _GATEWAY_STATE["enabled"]:
+            return None
         script = os.environ.get("VISION_SCRIPT", "").strip()
         if not script:
             return None
@@ -844,7 +855,7 @@ def create_plugin(ctx) -> Dict[str, Any]:
             del ctx.app.tool_manager.tools["read_image"]
 
     def _handle_vision_command(args_str: str) -> str:
-        """Handle /vision command: on | off | status | help."""
+        """Handle /vision command: on | off | status | gateway | help."""
         sub = args_str.strip()
         if not sub or sub == "help":
             return (
@@ -858,6 +869,10 @@ def create_plugin(ctx) -> Dict[str, Any]:
                 "Mode: if VISION_SCRIPT is set and resolves to an executable, read_image\n"
                 "bridges to that gateway (e.g. dtx). Otherwise it injects the image for\n"
                 "native vision models.\n\n"
+                "Gateway override (this session only, VISION_SCRIPT untouched):\n"
+                "    /vision gateway off    - Ignore the gateway, inject into the current model\n"
+                "    /vision gateway on     - Use the gateway again\n"
+                "    /vision gateway status - Show the gateway switch\n\n"
                 "Resize: VISION_MAX_SIZE env downscales the longest side before\n"
                 "base64 injection (external tools first, best effort). Default 768;\n"
                 "use VISION_MAX_SIZE=0 to disable. Example: VISION_MAX_SIZE=1024."
@@ -868,12 +883,31 @@ def create_plugin(ctx) -> Dict[str, Any]:
         if sub in FALSY:
             _unregister_read_image()
             return "Vision DISABLED — read_image tool removed."
+
+        # /vision gateway [on|off|status] — runtime switch for the gateway
+        # bridge, independent of the tool enable/disable above.
+        if sub == "gateway" or sub.startswith("gateway "):
+            rest = sub[len("gateway"):].strip()
+            if rest in TRUTHY:
+                _GATEWAY_STATE["enabled"] = True
+                return "Vision gateway ENABLED — read_image uses VISION_SCRIPT again."
+            if rest in FALSY:
+                _GATEWAY_STATE["enabled"] = False
+                return ("Vision gateway DISABLED — read_image injects the image into "
+                        "the current model instead (/vision gateway on to undo).")
+            if rest in ("", "status"):
+                state = "ENABLED" if _GATEWAY_STATE["enabled"] else "DISABLED (native injection)"
+                return f"Vision gateway: {state}"
+            return f"Unknown gateway subcommand: {rest}\nUsage: /vision gateway [on|off|status]"
+
         if sub == "status":
             registered = "read_image" in ctx.app.tool_manager.tools
             script = _vision_script_path()
             env_script = os.environ.get("VISION_SCRIPT", "").strip()
             if script:
                 mode = f"gateway: {script}"
+            elif not _GATEWAY_STATE["enabled"]:
+                mode = "gateway DISABLED at runtime (native injection)"
             elif env_script:
                 mode = f"gateway configured but NOT FOUND: {env_script}"
             else:
@@ -888,7 +922,7 @@ def create_plugin(ctx) -> Dict[str, Any]:
                 f"Mode: {mode}\n"
                 f"Resize before injection: {resize_info}"
             )
-        return f"Unknown subcommand: {sub}\nUsage: /vision [on|off|status|help]"
+        return f"Unknown subcommand: {sub}\nUsage: /vision [on|off|status|gateway|help]"
 
     ctx.register_command("vision", _handle_vision_command, "Control the read_image vision tool (on|off|status)")
 
