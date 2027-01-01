@@ -70,7 +70,6 @@ class FakeCtx:
 @pytest.fixture
 def make_tool(fake_nc, monkeypatch):
     monkeypatch.setattr(dtx, "_socket_alive", lambda *a, **k: True)
-    monkeypatch.setattr(dtx, "_discover_commands", lambda *a, **k: None)
     ctx = FakeCtx()
     dtx.create_plugin(ctx)
     return ctx, fake_nc
@@ -101,3 +100,19 @@ def test_tool_bad_payload_type(make_tool):
     ctx, _ = make_tool
     with pytest.raises(TypeError):
         ctx.tool({"command": "help", "payload": 123})
+
+
+def test_plugin_load_does_not_query_the_socket(monkeypatch):
+    """Loading the plugin must not talk to dtx: a 'list' round trip costs up
+    to half a second of startup on a slow box."""
+    monkeypatch.setattr(dtx, "_socket_alive", lambda *a, **k: True)
+
+    def boom(*a, **k):
+        raise AssertionError("plugin load must not call dtx")
+
+    monkeypatch.setattr(dtx.subprocess, "run", boom)
+    ctx = FakeCtx()
+    dtx.create_plugin(ctx)
+    assert ctx.tool is not None
+    assert "snapshot" not in ctx.description
+    assert "help" in ctx.description

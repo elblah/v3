@@ -186,3 +186,26 @@ def test_no_url_or_token_leaks_in_any_output(harness):
         assert TOKEN not in out
         assert URL not in out
         assert "127.0.0.1" not in out
+
+
+def test_cfg_does_not_pull_in_urllib(harness, monkeypatch):
+    """Plugin load must stay cheap: parsing the base URL by hand keeps
+    urllib (about a fifth of a second here) out of startup."""
+    module, _app, _ctx = harness
+    module._urllib_modules = None
+
+    def boom():
+        raise AssertionError("plugin load must not import urllib")
+
+    monkeypatch.setattr(module, "_get_urllib", boom)
+    assert module._cfg() == (URL, TOKEN)
+
+
+def test_base_url_validation(harness):
+    module, _app, _ctx = harness
+    assert module._valid_base("http://127.0.0.1:17500")
+    assert module._valid_base("https://hub.example.com/base")
+    assert not module._valid_base("ftp://hub.example.com")
+    assert not module._valid_base("hub.example.com")
+    assert not module._valid_base("http://")
+    assert not module._valid_base("http:///path")

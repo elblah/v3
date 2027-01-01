@@ -7,9 +7,9 @@ connection is written to the socket and the raw result text is returned.
 The command set is dynamic -- commands come and go -- so always run
 `help` first to discover what is available,and `help <command>` for the
 usage of a specific command. This plugin is a dumb forwarder: any command
-line is passed through unchanged and the raw output is returned. At plugin
-load time it takes a best-effort snapshot of the available commands (via
-`list`) and includes it in the tool description.
+line is passed through unchanged and the raw output is returned. The command
+list is never fetched at plugin load: `list` (and `help`) are one tool call
+away and a round trip there would delay every startup.
 
 Optional @payload framing: the dtx tool's 'payload' parameter is sent
 after the header line with a trailing '@payload <nbytes>'; the gateway
@@ -114,49 +114,15 @@ def _request(cmdline: str, payload: Optional[str] = None) -> str:
     return result.stdout.decode("utf-8", "replace").strip()
 
 
-def _discover_commands(timeout: float = 5.0) -> Optional[str]:
-    """Best-effort snapshot of available dtx commands (via 'list') at plugin init.
-
-
-
-    Returns comma-joined names, or None if discovery fails (never raises).
-    """
-    try:
-        result = subprocess.run(
-            ["nc", "-N", "-U", _socket_path()],
-            input="list\n",
-            text=True,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-        )
-        if result.returncode != 0:
-            return None
-        stdout = result.stdout
-        if "Output:" in stdout:
-            stdout = stdout.split("Output:", 1)[1].split("Stderr:", 1)[0]
-        names = [
-            line.strip()
-            for line in stdout.splitlines()
-            if line.strip() and not line.startswith(("Available", "Usage", "Exit"))
-        ]
-        return ", ".join(names) if names else None
-    except Exception:
-        return None
-
-
 def create_plugin(ctx):
     if env_bool("DTX_DISABLED"):
         return
     if not _socket_alive():
         return
 
-    snapshot = _discover_commands()
+    # No 'list' round trip here: it costs up to half a second of startup on a
+    # slow box, and the description already says to run 'help' first.
     description = DTX_DESCRIPTION
-    if snapshot:
-        description += (
-            f" Current commands (snapshot taken at plugin startup): {snapshot}."
-        )
 
     def dtx_command(args_str: str) -> str:
         return _request(args_str)

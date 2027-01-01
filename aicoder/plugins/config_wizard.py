@@ -51,9 +51,6 @@ that case.
 import json
 import os
 import sys
-import tempfile
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -79,6 +76,23 @@ _TEST_TIMEOUT = 20.0
 _PING_PROMPT = "ping"
 
 
+# urllib pulls ssl/http.client/email/ipaddress (~1s on a slow box). It is only
+# needed when a probe request is actually sent, so import it on demand.
+_urllib_request = None
+_urllib_error = None
+
+
+def _get_urllib():
+    """Return (urllib.request, urllib.error), importing on first use."""
+    global _urllib_request, _urllib_error
+    if _urllib_request is None:
+        import urllib.error
+        import urllib.request
+        _urllib_request = urllib.request
+        _urllib_error = urllib.error
+    return _urllib_request, _urllib_error
+
+
 def _post_json(url: str, headers: Dict[str, str], payload: Dict[str, Any]) -> Tuple[bool, str]:
     """POST a JSON body and report whether the endpoint answered with 2xx."""
     if not url:
@@ -96,17 +110,18 @@ def _post_json(url: str, headers: Dict[str, str], payload: Dict[str, Any]) -> Tu
         request_headers.update(Config.http_headers())
     except Exception:
         pass
-    request = urllib.request.Request(
+    urllib_request, urllib_error = _get_urllib()
+    request = urllib_request.Request(
         url,
         data=body,
         method="POST",
         headers=request_headers,
     )
     try:
-        with urllib.request.urlopen(request, timeout=_TEST_TIMEOUT) as response:
+        with urllib_request.urlopen(request, timeout=_TEST_TIMEOUT) as response:
             response.read(200)
             return True, f"HTTP {response.status}"
-    except urllib.error.HTTPError as exc:
+    except urllib_error.HTTPError as exc:
         detail = ""
         try:
             detail = exc.read(300).decode("utf-8", "replace").strip()
@@ -190,12 +205,13 @@ def _default_probe(values: Dict[str, str]) -> Tuple[bool, str]:
     url = next((value for value in values.values() if "://" in value), "")
     if not url:
         return False, "no URL configured"
-    request = urllib.request.Request(url, method="GET")
+    urllib_request, urllib_error = _get_urllib()
+    request = urllib_request.Request(url, method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=_TEST_TIMEOUT) as response:
+        with urllib_request.urlopen(request, timeout=_TEST_TIMEOUT) as response:
             response.read(200)
             return True, f"HTTP {response.status}"
-    except urllib.error.HTTPError as exc:
+    except urllib_error.HTTPError as exc:
         return True, f"HTTP {exc.code} (endpoint reachable)"
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
@@ -412,6 +428,7 @@ def write_env_file(path: Path, updates: Dict[str, str]) -> None:
             out.append(f"{key}={_quote_if_needed(value)}")
 
     content = "\n".join(out) + "\n"
+    import tempfile  # pulls shutil; only needed when writing a file
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".env.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

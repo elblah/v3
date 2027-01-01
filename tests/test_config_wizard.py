@@ -3,6 +3,7 @@
 import builtins
 import os
 import stat
+import urllib.request
 
 import pytest
 
@@ -664,7 +665,7 @@ def test_post_json_uses_client_user_agent_and_custom_headers(monkeypatch):
         captured["headers"] = request.header_items()
         return _FakeResponse()
 
-    monkeypatch.setattr(cw.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setenv("AICODER_HTTP_HEADERS", "X-Custom: yes\nUser-Agent: custom-agent")
     ok, message = cw._post_json("https://example.test/v1", {"Authorization": "Bearer sk"}, {})
     assert (ok, message) == (True, "HTTP 200")
@@ -682,7 +683,7 @@ def test_post_json_default_user_agent(monkeypatch):
         return _FakeResponse()
 
     monkeypatch.delenv("AICODER_HTTP_HEADERS", raising=False)
-    monkeypatch.setattr(cw.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     ok, _ = cw._post_json("https://example.test/v1", {}, {})
     assert ok is True
     assert captured["headers"]["user-agent"] == "Mozilla/5.0"
@@ -705,7 +706,7 @@ def test_post_json_reports_network_errors(monkeypatch):
     def boom(*args, **kwargs):
         raise OSError("network unreachable")
 
-    monkeypatch.setattr(cw.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
     ok, message = cw._post_json("https://example.test/v1", {}, {})
     assert ok is False
     assert "OSError: network unreachable" in message

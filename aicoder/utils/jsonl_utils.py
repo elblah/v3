@@ -3,7 +3,6 @@
 import json
 import os
 import stat
-import tempfile
 from typing import List, Dict, Any
 
 
@@ -42,6 +41,10 @@ def write_file(path: str, messages: List[Dict[str, Any]]) -> None:
     """Write messages to JSONL file without exposing a partial rewrite."""
     temp_path = None
     try:
+        # Lazy import: tempfile pulls shutil, bz2 and lzma (~50ms) which
+        # nothing else at startup needs.
+        import tempfile
+
         # Resolve symlinks to preserve the old open(path, "w") behavior.
         target = os.path.realpath(path)
         directory = os.path.dirname(target)

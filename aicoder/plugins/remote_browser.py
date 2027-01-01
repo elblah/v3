@@ -43,14 +43,26 @@ import fnmatch
 import json
 import os
 import socket
-import tempfile
-import urllib.error
-import urllib.parse
-import urllib.request
 
 from aicoder.core.config import Config
 from aicoder.utils.bool_utils import FALSY, TRUTHY
 from aicoder.utils.log import LogUtils
+
+# urllib (ssl/http.client/email/ipaddress) and tempfile (shutil) cost ~1s on a
+# slow box. Neither is touched unless the hub is configured and a request is
+# actually made, so both are imported at that point.
+_urllib_modules = None
+
+
+def _get_urllib():
+    """Return (urllib.request, urllib.error, urllib.parse), imported on use."""
+    global _urllib_modules
+    if _urllib_modules is None:
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+        _urllib_modules = (urllib.request, urllib.error, urllib.parse)
+    return _urllib_modules
 
 # How much of one hub reply we are willing to put in the prompt. A screenshot
 # is a base64 picture and a page can be a whole dashboard; past this point the
@@ -83,10 +95,21 @@ def _cfg():
     token = os.environ.get("REMOTE_BROWSER_TOKEN", "").strip()
     if not base or not token:
         return None
-    parts = urllib.parse.urlsplit(base)
-    if parts.scheme not in ("http", "https") or not parts.netloc:
+    if not _valid_base(base):
         return None
     return base, token
+
+
+def _valid_base(base: str) -> bool:
+    """True for an http(s) URL with a host part.
+
+    Checked by hand: pulling in urllib just to parse the scheme would cost
+    a fifth of a second at plugin load on a slow box.
+    """
+    scheme, sep, rest = base.partition("://")
+    if not sep or scheme.lower() not in ("http", "https"):
+        return False
+    return bool(rest.split("/", 1)[0])
 
 
 def _fail(tool, msg):
@@ -120,14 +143,15 @@ def _call(method, path, payload=None, timeout=_TIMEOUT_DEFAULT + _HTTP_SLACK):
     if payload is not None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    urllib_request, urllib_error, _parse = _get_urllib()
+    req = urllib_request.Request(base + path, data=data, headers=headers, method=method)
     status = None
     raw = b""
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib_request.urlopen(req, timeout=timeout) as resp:
             status = resp.status
             raw = resp.read(_READ_CAP)
-    except urllib.error.HTTPError as exc:
+    except urllib_error.HTTPError as exc:
         # A refusal is a normal answer from the hub: it explains itself in the
         # body, and that sentence is worth passing on.
         status = exc.code
@@ -135,7 +159,7 @@ def _call(method, path, payload=None, timeout=_TIMEOUT_DEFAULT + _HTTP_SLACK):
             raw = exc.read(_READ_CAP)
         except Exception:
             raw = b""
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib_error.URLError, OSError) as exc:
         reason = getattr(exc, "reason", exc)
         if isinstance(reason, (TimeoutError, socket.timeout)):
             return None, None, f"the remote browser hub did not answer in {timeout}s"
@@ -347,6 +371,7 @@ def _inject_images(images, worker, cmd):
     if system is None:
         return 0
     cwd = os.getcwd()
+    import tempfile  # pulls shutil; only needed when an image is saved
     injected = 0
     for where, mime, raw in images:
         path = None

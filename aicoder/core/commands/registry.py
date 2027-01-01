@@ -2,9 +2,51 @@
 Command registry implementation
 """
 
-from typing import Dict, List, Callable, Optional, Union
+import importlib
+from typing import Dict, List, Callable, Optional, Tuple, Union
 from .base import BaseCommand, CommandResult, CommandContext
 from aicoder.utils.log import LogUtils
+
+# Built-in commands as (registry name, module, class name). They are imported
+# on first use: importing all 16 modules costs ~0.09s at every startup.
+_BUILT_IN_COMMANDS: Tuple[Tuple[str, str, str], ...] = (
+    ("help", ".help", "HelpCommand"),
+    ("quit", ".quit", "QuitCommand"),
+    ("stats", ".stats", "StatsCommand"),
+    ("save", ".save", "SaveCommand"),
+    ("load", ".load", "LoadCommand"),
+    ("compact", ".compact", "CompactCommand"),
+    ("sandbox-fs", ".sandbox", "SandboxCommand"),
+    ("edit", ".edit", "EditCommand"),
+    ("retry", ".retry", "RetryCommand"),
+    ("edit-session", ".edit_session", "EditSessionCommand"),
+    ("yolo", ".yolo", "YoloCommand"),
+    ("detail", ".detail", "DetailCommand"),
+    ("new", ".new", "NewCommand"),
+    ("debug", ".debug", "DebugCommand"),
+    ("thinking", ".thinking", "ThinkingCommand"),
+    ("context-size", ".context_size", "ContextSizeCommand"),
+)
+
+# Aliases of the built-in commands. Kept here so completers and lookups work
+# without importing the command modules.
+_BUILT_IN_ALIASES: Dict[str, str] = {
+    "?": "help",
+    "h": "help",
+    "q": "quit",
+    "s": "save",
+    "l": "load",
+    "c": "compact",
+    "sfs": "sandbox-fs",
+    "e": "edit",
+    "r": "retry",
+    "es": "edit-session",
+    "y": "yolo",
+    "d": "detail",
+    "n": "new",
+    "dbg": "debug",
+    "cs": "context-size",
+}
 
 
 def _is_quit_exception(e):
@@ -59,55 +101,27 @@ class CommandRegistry:
         self.context = context
         self.commands: Dict[str, Union[BaseCommand, SimplePluginCommand]] = {}
         self.aliases: Dict[str, str] = {}
+        # name -> (module, class name) for built-in commands not imported yet
+        self._pending: Dict[str, Tuple[str, str]] = {}
         self._register_all_commands()
 
     def _register_all_commands(self):
-        """Register all built-in commands"""
-        from .help import HelpCommand
-        from .quit import QuitCommand
-        from .stats import StatsCommand
-        from .save import SaveCommand
-        from .load import LoadCommand
-        from .compact import CompactCommand
-        from .sandbox import SandboxCommand
-        from .edit import EditCommand
-        from .retry import RetryCommand
-        from .edit_session import EditSessionCommand
-        from .yolo import YoloCommand
-        from .detail import DetailCommand
-        from .new import NewCommand
-        from .debug import DebugCommand
-        from .thinking import ThinkingCommand
-        from .context_size import ContextSizeCommand
+        """Set up all built-in commands without importing their modules.
 
-        thinking_cmd = ThinkingCommand(self.context)
-        commands = [
-            HelpCommand(self.context),
-            QuitCommand(self.context),
-            StatsCommand(self.context),
-            SaveCommand(self.context),
-            LoadCommand(self.context),
-            CompactCommand(self.context),
-            SandboxCommand(self.context),
-            EditCommand(self.context),
-            RetryCommand(self.context),
-            EditSessionCommand(self.context),
-            YoloCommand(self.context),
-            DetailCommand(self.context),
-            NewCommand(self.context),
-            DebugCommand(self.context),
-            thinking_cmd,
-            ContextSizeCommand(self.context),
-        ]
-
-        for command in commands:
-            self.register_command(command)
+        The modules are imported the first time a command is looked up, which
+        keeps the ~0.09s of eager imports out of startup.
+        """
+        for name, module, class_name in _BUILT_IN_COMMANDS:
+            self._pending[name] = (module, class_name)
+        self.aliases.update(_BUILT_IN_ALIASES)
 
         # Shorthand reasoning-effort commands: /+ /- /= /++ /--
         # Mirror the /! precedent: real commands, not aliases. Each delegates to
         # `/thinking effort <symbol>` (reuses validation + status print).
-        def _effort_shortcut(_args: str, symbol: str) -> str:
-            thinking_cmd.execute(["effort", symbol])
+        def _effort_shortcut(args_str: str, symbol: str) -> str:
+            thinking_cmd = self.get_command("thinking")
+            if thinking_cmd:
+                thinking_cmd.execute(["effort", symbol])
             return ""
 
         for sym, desc in (
@@ -123,10 +137,22 @@ class CommandRegistry:
                 desc,
             )
 
+    def _load_built_in(self, name: str) -> Optional[Union[BaseCommand, SimplePluginCommand]]:
+        """Import and instantiate one pending built-in command."""
+        pending = self._pending.pop(name, None)
+        if pending is None:
+            return None
+        module_name, class_name = pending
+        module = importlib.import_module(module_name, __package__)
+        command = getattr(module, class_name)(self.context)
+        self.commands[name] = command
+        return command
+
     def register_command(self, command: Union[BaseCommand, SimplePluginCommand]):
         """Register a command"""
         # Create an instance to call methods on
         name = command.get_name()
+        self._pending.pop(name, None)
         self.commands[name] = command
 
         # Register aliases (only for BaseCommand)
@@ -138,10 +164,15 @@ class CommandRegistry:
         """Get command by name or alias"""
         # Check if it's an alias
         actual_name = self.aliases.get(name, name)
-        return self.commands.get(actual_name)
+        command = self.commands.get(actual_name)
+        if command is None and actual_name in self._pending:
+            command = self._load_built_in(actual_name)
+        return command
 
     def get_all_commands(self) -> Dict[str, Union[BaseCommand, SimplePluginCommand]]:
         """Get all registered commands"""
+        for name in list(self._pending):
+            self._load_built_in(name)
         return self.commands.copy()
 
     def register_simple_command(self, name: str, handler: Callable, description: Optional[str] = None):
@@ -149,6 +180,7 @@ class CommandRegistry:
         # Remove leading slash if present
         name = name.lstrip("/")
         cmd = SimplePluginCommand(name, handler, description)
+        self._pending.pop(name, None)
         self.commands[name] = cmd
 
     def list_commands(self) -> List[Dict[str, str]]:
@@ -159,7 +191,7 @@ class CommandRegistry:
                 "description": cmd.get_description(),
                 "aliases": cmd.get_aliases(),
             }
-            for cmd in self.commands.values()
+            for cmd in self.get_all_commands().values()
         ]
 
     def execute_command(self, command_line: str) -> CommandResult:
