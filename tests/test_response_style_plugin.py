@@ -1,4 +1,4 @@
-"""Tests for the response-style plugin (per-project answer-style reminder)."""
+"""Tests for the response-style plugin (session-scoped answer-style reminder)."""
 
 import sys
 from pathlib import Path
@@ -43,12 +43,13 @@ def test_default_off_injects_nothing(monkeypatch, tmp_path):
     assert _prompt(ctx, "hello") == "hello"
 
 
-def test_command_sets_and_persists(monkeypatch, tmp_path):
+def test_command_sets_session_level(monkeypatch, tmp_path):
     ctx = _setup(monkeypatch, tmp_path)
     out = ctx.commands["response-style"]("terse")
-    assert out == "response style: terse"
-    assert (tmp_path / ".aicoder" / "style").read_text().strip() == "terse"
+    assert out == "response style: terse (session only)"
     assert rs.StylePref.level() == "terse"
+    # nothing is written: a level set while testing must not leak to the next run
+    assert not (tmp_path / ".aicoder" / "style").exists()
 
 
 def test_status_without_args(monkeypatch, tmp_path):
@@ -110,7 +111,6 @@ def test_off_stops_injection(monkeypatch, tmp_path):
     ctx.commands["response-style"]("terse")
     ctx.commands["response-style"]("off")
     assert _prompt(ctx, "hello") == "hello"
-    assert (tmp_path / ".aicoder" / "style").read_text().strip() == "off"
 
 
 def test_unknown_level_shows_usage_and_keeps_level(monkeypatch, tmp_path):
@@ -121,43 +121,36 @@ def test_unknown_level_shows_usage_and_keeps_level(monkeypatch, tmp_path):
     assert rs.StylePref.level() == "terse"
 
 
-def test_reload_reads_file(monkeypatch, tmp_path):
+def test_reload_starts_off(monkeypatch, tmp_path):
+    """A level set in this session does not survive a reload."""
     ctx = _setup(monkeypatch, tmp_path)
     ctx.commands["response-style"]("deep")
     rs.StylePref.set_level("off")
     ctx2 = FakeCtx()
     rs.create_plugin(ctx2)
-    assert rs.StylePref.level() == "deep"
+    assert rs.StylePref.level() == "off"
 
 
-def test_env_fallback_when_file_absent(monkeypatch, tmp_path):
-    _setup(monkeypatch, tmp_path)
+def test_env_supplies_initial_level(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("STYLE_PREF", "terse")
     assert rs.load_style() == "terse"
-
-
-def test_file_wins_over_env(monkeypatch, tmp_path):
-    ctx = _setup(monkeypatch, tmp_path)
-    ctx.commands["response-style"]("deep")
-    monkeypatch.setenv("STYLE_PREF", "terse")
-    assert rs.load_style() == "deep"
-
-
-def test_invalid_file_falls_back_to_env(monkeypatch, tmp_path):
-    _setup(monkeypatch, tmp_path)
-    (tmp_path / ".aicoder").mkdir(exist_ok=True)
-    (tmp_path / ".aicoder" / "style").write_text("nonsense\n")
-    monkeypatch.setenv("STYLE_PREF", "normal")
-    assert rs.load_style() == "normal"
-
-
-def test_save_failure_still_switches_session(monkeypatch, tmp_path):
-    ctx = _setup(monkeypatch, tmp_path)
-
-    def boom(*args, **kwargs):
-        raise OSError("sealed")
-
-    monkeypatch.setattr(rs.os, "makedirs", boom)
-    out = ctx.commands["response-style"]("terse")
+    rs.StylePref.set_level("off")
+    ctx = FakeCtx()
+    rs.create_plugin(ctx)
     assert rs.StylePref.level() == "terse"
-    assert "session only" in out
+
+
+def test_stale_style_file_is_ignored(monkeypatch, tmp_path):
+    """A leftover .aicoder/style from an older version sets nothing."""
+    (tmp_path / ".aicoder").mkdir(exist_ok=True)
+    (tmp_path / ".aicoder" / "style").write_text("terse\n")
+    _setup(monkeypatch, tmp_path)
+    assert rs.StylePref.level() == "off"
+    assert rs.load_style() == "off"
+
+
+def test_invalid_env_falls_back_to_off(monkeypatch, tmp_path):
+    _setup(monkeypatch, tmp_path)
+    monkeypatch.setenv("STYLE_PREF", "nonsense")
+    assert rs.load_style() == "off"

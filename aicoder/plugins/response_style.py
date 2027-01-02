@@ -2,9 +2,9 @@
 
 Why this exists: the right answer length depends on the project and on the
 moment. Sometimes a bare yes/no is wanted, sometimes a full explanation.
-Telling the AI once does not survive: compaction drops it and the next project
-has no memory at all. So the preference is kept on disk per project and
-re-injected into EVERY user prompt, the same way the [OVER] protocol is.
+Telling the AI once does not survive: compaction drops it. So the preference
+lives in memory for the session and is re-injected into EVERY user prompt,
+the same way the [OVER] protocol is.
 
 Usage:
   /response-style            Show the current preference
@@ -13,9 +13,10 @@ Usage:
   /response-style deep       Full explanation: reasoning, alternatives, examples
   /response-style off        Stop injecting the reminder (tool default)
 
-Persistence: .aicoder/style (one word). Env STYLE_PREF is the fallback when
-the file is absent. The command persists; the env var only sets the initial
-value.
+Not persisted. The level lives in memory only, so a level set while testing
+cannot leak into the next session. Persist it explicitly by putting
+`/response-style terse` in .aicoder/autoexec, or by exporting STYLE_PREF,
+which supplies the level at plugin load time.
 """
 
 import os
@@ -24,8 +25,6 @@ from typing import Optional
 from aicoder.utils.log import LogUtils
 from aicoder.utils.bool_utils import env_bool
 from aicoder.core.nudges import is_nudge_body
-
-STYLE_FILE = os.path.join(".aicoder", "style")
 
 # Signature of our own block: used to avoid stacking the reminder twice when a
 # prompt already carries one (retries, re-sent text).
@@ -78,30 +77,11 @@ class StylePref:
 
 
 def load_style() -> str:
-    """Preference from .aicoder/style, else STYLE_PREF, else off."""
-    try:
-        with open(STYLE_FILE, encoding="utf-8") as fh:
-            level = fh.read().strip().lower()
-        if level in LEVELS or level == "off":
-            return level
-    except OSError:
-        pass
+    """Initial preference: STYLE_PREF, else off. Nothing is read from disk."""
     env_level = os.environ.get("STYLE_PREF", "").strip().lower()
     if env_level in LEVELS:
         return env_level
     return "off"
-
-
-def save_style(level: str) -> bool:
-    """Write the preference to .aicoder/style. False when it could not be saved."""
-    try:
-        os.makedirs(os.path.dirname(STYLE_FILE), exist_ok=True)
-        with open(STYLE_FILE, "w", encoding="utf-8") as fh:
-            fh.write(level + "\n")
-        return True
-    except OSError as exc:
-        LogUtils.warn(f"[style] could not save {STYLE_FILE}: {exc}")
-        return False
 
 
 def cmd_response_style(args: str) -> str:
@@ -118,9 +98,7 @@ def cmd_response_style(args: str) -> str:
             "  off     no reminder injected (tool default)"
         )
     StylePref.set_level(arg)
-    if save_style(arg):
-        return f"response style: {StylePref.level()}"
-    return f"response style: {StylePref.level()} (session only - not saved)"
+    return f"response style: {StylePref.level()} (session only)"
 
 
 def on_user_prompt(user_input: str) -> Optional[str]:
@@ -147,7 +125,7 @@ def create_plugin(ctx):
     ctx.register_command(
         "response-style",
         cmd_response_style,
-        "Response style reminder: terse|normal|deep|off (.aicoder/style)",
+        "Response style reminder: terse|normal|deep|off (session only)",
     )
     ctx.register_hook("after_user_prompt", on_user_prompt)
 
