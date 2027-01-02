@@ -44,7 +44,7 @@ import os
 import re
 
 from aicoder.core.config import Config
-from aicoder.core.nudges import add_nudge, clear_nudges, ends_with_marker
+from aicoder.core.nudges import add_nudge, clear_nudges, own_line_tags
 from aicoder.utils.bool_utils import env_bool
 from aicoder.utils.log import LogUtils
 
@@ -212,8 +212,10 @@ def _content_str(content):
 
 def _is_compaction_request(msg) -> bool:
     """True for plugin-injected compaction requests: a standalone wrapped
-    <system-reminder> or a user-voice nudge ending in the marker. Kept out of
-    the recent window so a fulfilled request isn't re-executed every turn.
+    <system-reminder> or a user-voice nudge carrying the own-line marker. The
+    marker is a protocol token, so its position in the message is irrelevant
+    (other plugins append reminder blocks after it). Kept out of the recent
+    window so a fulfilled request isn't re-executed every turn.
     """
     if msg.get("role") != "user":
         return False
@@ -222,7 +224,7 @@ def _is_compaction_request(msg) -> bool:
         return False
     if content.strip().startswith("<system-reminder>"):
         return True
-    return ends_with_marker(content, NUDGE_MARKER)
+    return "COMPACTION" in own_line_tags(content)
 
 
 def _find_compact_tag(text: str) -> int:

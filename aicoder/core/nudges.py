@@ -14,11 +14,20 @@ must be obeyed:
 
     [NUDGE:TAG]
 
+The marker [NUDGE:TAG] is a PROTOCOL TOKEN, so matching is position
+independent: it may sit anywhere in the message, not only at its end. Other
+plugins (response style, memory, over, reminder) append their own
+<system-reminder> blocks to every prompt, so a suffix check would break.
+The token must however stand ALONE ON ITS LINE: text that merely quotes the
+marker inline (a pasted JSON dump, prose about the protocol) is real user
+content and is never a nudge. A marker inside a <system-reminder> block only
+counts when that block IS the message (reminder voice); a reminder appended
+to real user content belongs to that turn and is left alone.
+
 Plugins inject via add_nudge() and clear whole categories via clear_nudges()
 (e.g. compaction reminders are stale once ANY compaction ran — see
-cache_compact's after_compaction hook). Only standalone user messages are
-cleared: nudges appended to real user content belong to that turn and are
-left alone. is_standalone_nudge() is the single matcher for both voices.
+cache_compact's after_compaction hook). is_standalone_nudge() is the single
+matcher for both voices.
 """
 
 import re
@@ -27,11 +36,11 @@ _IS_STANDALONE_RE = re.compile(r"^\s*<system-reminder>")
 
 NUDGE_TAG_RE = re.compile(r"\[NUDGE:([A-Za-z0-9_]+)\]")
 
-# A single <system-reminder> block sitting at the very end of the message.
-_TRAILING_REMINDER_RE = re.compile(
-    r"\s*<system-reminder>(?:(?!</system-reminder>).)*</system-reminder>\s*\Z",
-    re.DOTALL,
-)
+# A protocol marker standing alone on its own line.
+_NUDGE_LINE_RE = re.compile(r"(?m)^[ \t]*\[NUDGE:([A-Za-z0-9_]+)\][ \t]*$")
+
+# A whole <system-reminder> block, anywhere in the message.
+_REMINDER_BLOCK_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 
 
 def wrap(tag, body):
@@ -39,30 +48,24 @@ def wrap(tag, body):
     return f"<system-reminder>\n[NUDGE:{tag}]\n{body}\n</system-reminder>"
 
 
-def strip_trailing_reminders(content: str) -> str:
-    """Drop <system-reminder> blocks appended at the very end of a message.
-
-    Other plugins (response style, memory, over, reminder) append their block
-    to EVERY user prompt — plugin-injected nudges included. Those blocks are
-    harness text, not part of the message: the nudge marker ends up before
-    them, so the marker check must run on the stripped content."""
-    previous = None
-    while previous != content:
-        previous = content
-        content = _TRAILING_REMINDER_RE.sub("", content)
-    return content
+def strip_reminder_blocks(content: str) -> str:
+    """Drop every <system-reminder> block from the text."""
+    return _REMINDER_BLOCK_RE.sub("", content)
 
 
-def ends_with_marker(content: str, marker: str) -> bool:
-    """True when content ends with the bare nudge marker, ignoring any
-    harness blocks appended after it."""
-    return strip_trailing_reminders(content).rstrip().endswith(marker)
+def own_line_tags(content):
+    """Tags whose marker stands alone on a line, outside any reminder block."""
+    if not isinstance(content, str):
+        return []
+    return _NUDGE_LINE_RE.findall(strip_reminder_blocks(content))
 
 
 def is_standalone_nudge(msg, tag) -> bool:
-    """True for a standalone nudge user message (either voice). Reminder-voice
-    nudges appended to real user content are never matched; user-voice is
-    matched by its trailing bare marker."""
+    """True for a standalone nudge user message (either voice).
+
+    Reminder voice: the whole message is a <system-reminder> block carrying
+    the tag. User voice: the bare marker stands alone on its own line, at any
+    position in the message (other plugins may append blocks after it)."""
     if not isinstance(msg, dict) or msg.get("role") != "user":
         return False
     content = msg.get("content")
@@ -71,7 +74,7 @@ def is_standalone_nudge(msg, tag) -> bool:
     marker = f"[NUDGE:{tag}]"
     if _IS_STANDALONE_RE.match(content) and marker in content:
         return True
-    return ends_with_marker(content, marker)
+    return tag in own_line_tags(content)
 
 
 def is_nudge_body(content) -> bool:
@@ -81,9 +84,7 @@ def is_nudge_body(content) -> bool:
         return False
     if _IS_STANDALONE_RE.match(content) and NUDGE_TAG_RE.search(content):
         return True
-    stripped = strip_trailing_reminders(content).rstrip()
-    match = NUDGE_TAG_RE.search(stripped)
-    return bool(match) and stripped.endswith(match.group(0))
+    return bool(own_line_tags(content))
 
 
 def add_nudge(app, tag, body, user_voice=False):

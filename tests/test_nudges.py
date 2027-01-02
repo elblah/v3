@@ -9,10 +9,10 @@ from aicoder.core.nudges import (
     NUDGE_TAG_RE,
     add_nudge,
     clear_nudges,
-    ends_with_marker,
     is_nudge_body,
     is_standalone_nudge,
-    strip_trailing_reminders,
+    own_line_tags,
+    strip_reminder_blocks,
     wrap,
 )
 
@@ -164,21 +164,36 @@ def test_stacked_appended_reminders_still_matched():
 
 
 def test_quoted_marker_is_not_a_nudge():
-    """A user message that merely QUOTES the marker is real user text."""
-    quoted = "cache compact shows this:\n\n[NUDGE:COMPACTION]\n\nand I got confused" + STYLE_BLOCK
+    """A user message that merely QUOTES the marker inline is real user text
+    (the live case was a pasted JSON dump of the history)."""
+    quoted = (
+        "this is part of your context...\n\n  {\n"
+        '    "role": "user",\n'
+        '    "content": "COMPLY NOW.\\n\\n[NUDGE:COMPACTION]"\n  }\n\n'
+        "and I got confused" + STYLE_BLOCK
+    )
     assert not is_standalone_nudge({"role": "user", "content": quoted}, "COMPACTION")
     assert not is_nudge_body(quoted)
 
 
-def test_strip_trailing_reminders_keeps_inner_blocks():
+def test_marker_mid_message_on_own_line_is_a_nudge():
+    """The marker is a protocol token: position independent, own line only."""
+    content = "COMPACT NOW\n\n[NUDGE:COMPACTION]\n\nmore harness text after it"
+    assert is_standalone_nudge({"role": "user", "content": content}, "COMPACTION")
+    assert is_nudge_body(content)
+
+
+def test_appended_reminder_block_is_not_mistaken_for_the_marker():
+    """A <system-reminder> appended to real user content is part of that turn:
+    its inner marker must not be read as own-line protocol text."""
+    content = "question\n\n<system-reminder>\n[NUDGE:COMPACTION]\nappended\n</system-reminder>"
+    assert own_line_tags(content) == []
+    assert not is_standalone_nudge({"role": "user", "content": content}, "COMPACTION")
+
+
+def test_strip_reminder_blocks_keeps_other_text():
     text = "Q\n\n<system-reminder>\ninner\n</system-reminder>\n\nmore" + STYLE_BLOCK
-    assert strip_trailing_reminders(text).endswith("more")
-    assert "<system-reminder>\ninner" in strip_trailing_reminders(text)
-
-
-def test_ends_with_marker_ignores_appended_reminder():
-    assert ends_with_marker("body\n\n[NUDGE:COMPACTION]" + STYLE_BLOCK, "[NUDGE:COMPACTION]")
-    assert not ends_with_marker("body\n\n[NUDGE:COMPACTION]\nmore", "[NUDGE:COMPACTION]")
+    assert strip_reminder_blocks(text).strip() == "Q\n\n\n\nmore"
 
 
 def test_is_nudge_body_detects_any_tag():
