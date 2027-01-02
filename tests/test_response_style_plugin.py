@@ -57,6 +57,15 @@ def test_status_without_args(monkeypatch, tmp_path):
     assert ctx.commands["response-style"]("") == "response style: deep"
 
 
+def test_nudge_prompt_gets_no_style_block(monkeypatch, tmp_path):
+    """Plugin-injected nudges are the harness speaking: a style block appended
+    after them would bury the trailing [NUDGE:*] marker."""
+    ctx = _setup(monkeypatch, tmp_path)
+    ctx.commands["response-style"]("terse")
+    nudge = "CONTEXT IS FULL\n\n[NUDGE:COMPACTION]"
+    assert _prompt(ctx, nudge) == nudge
+
+
 def test_block_appended_to_prompt(monkeypatch, tmp_path):
     ctx = _setup(monkeypatch, tmp_path)
     ctx.commands["response-style"]("terse")

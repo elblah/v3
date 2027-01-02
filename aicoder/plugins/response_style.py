@@ -23,6 +23,7 @@ from typing import Optional
 
 from aicoder.utils.log import LogUtils
 from aicoder.utils.bool_utils import env_bool
+from aicoder.core.nudges import is_nudge_body
 
 STYLE_FILE = os.path.join(".aicoder", "style")
 
@@ -130,6 +131,11 @@ def on_user_prompt(user_input: str) -> Optional[str]:
     if not user_input.strip() or user_input.lstrip().startswith("/"):
         return None
     if BLOCK_MARKER in user_input:
+        return None
+    # Plugin-injected nudges (compaction demands, memory/handoff reminders)
+    # are not the user talking: appending a style block would bury their
+    # trailing marker and change how the plugin itself reads the message.
+    if is_nudge_body(user_input):
         return None
     return user_input + "\n\n" + BLOCKS[level]
 

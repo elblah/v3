@@ -146,6 +146,48 @@ def test_is_compaction_request_user_voice(ps):
     assert ps.module._is_compaction_request(req)
 
 
+STYLE_BLOCK = (
+    "\n\n<system-reminder>\nRESPONSE STYLE (user preference: terse). Answer "
+    "first.\n</system-reminder>"
+)
+
+
+def test_is_compaction_request_with_appended_reminder(ps):
+    """Live regression: response_style appends its block to EVERY prompt, so an
+    autofired compaction demand no longer ends with the marker. It must still
+    be recognised as a plugin request (else it is kept as a 'recent' message)."""
+    req = {"role": "user", "content": "COMPACT NOW\n\n[NUDGE:COMPACTION]" + STYLE_BLOCK}
+    assert ps.module._is_compaction_request(req)
+
+
+def test_compaction_demand_with_reminder_not_kept_as_recent(ps):
+    """A demand that got a style block appended must not survive compaction as
+    an ordinary recent message (stale demand poisoned later turns)."""
+    _seed(ps)
+    _assistant_turn(ps, "working...", _pct(ps, 78))
+    demand = _reminders(ps)[0]
+    demand["content"] += STYLE_BLOCK  # what after_user_prompt did to it
+
+    _assistant_turn(ps, "[COMPACT_SUMMARY] summary", _pct(ps, 78))
+
+    contents = [str(m.get("content", "")) for m in ps.app.message_history.get_messages()]
+    assert not any("[NUDGE:COMPACTION]" in c for c in contents)
+
+
+def test_own_compaction_clears_stale_nudges(ps):
+    """cache_compact rebuilds history via set_messages (after_messages_set, not
+    after_compaction), so it must clear fulfilled demands itself."""
+    _seed(ps)
+    _assistant_turn(ps, "working...", _pct(ps, 78))
+    assert len(_reminders(ps)) == 1
+
+    _assistant_turn(ps, "[COMPACT_SUMMARY] summary", _pct(ps, 78))
+
+    contents = [str(m.get("content", "")) for m in ps.app.message_history.get_messages()]
+    assert not any("[NUDGE:COMPACTION]" in c for c in contents)
+    assert _reminders(ps) == []
+
+
 def test_no_injection_below_threshold(ps):
     """Reply at 0% context: no reminder injected."""
     _seed(ps)

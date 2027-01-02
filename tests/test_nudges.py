@@ -9,7 +9,10 @@ from aicoder.core.nudges import (
     NUDGE_TAG_RE,
     add_nudge,
     clear_nudges,
+    ends_with_marker,
+    is_nudge_body,
     is_standalone_nudge,
+    strip_trailing_reminders,
     wrap,
 )
 
@@ -122,3 +125,65 @@ def test_is_standalone_nudge():
     )
     assert not is_standalone_nudge({"role": "assistant", "content": wrapped}, "COMPACTION")
     assert not is_standalone_nudge({"role": "user", "content": "plain"}, "COMPACTION")
+
+
+STYLE_BLOCK = (
+    "\n\n<system-reminder>\nRESPONSE STYLE (user preference: terse). Answer "
+    "first.\n</system-reminder>"
+)
+
+
+def test_user_voice_nudge_still_matched_with_appended_reminder():
+    """Other plugins append a <system-reminder> block to EVERY prompt, so the
+    marker is no longer the last text — the nudge must still be recognised
+    (regression: a stale [NUDGE:COMPACTION] survived forever this way)."""
+    content = "do it\n\n[NUDGE:COMPACTION]" + STYLE_BLOCK
+    assert is_standalone_nudge({"role": "user", "content": content}, "COMPACTION")
+
+
+def test_clear_nudges_removes_nudge_with_appended_reminder():
+    app = MockApp()
+    app.message_history.messages.append(
+        {"role": "user", "content": "compact now\n\n[NUDGE:COMPACTION]" + STYLE_BLOCK}
+    )
+    app.message_history.messages.append({"role": "user", "content": "real question"})
+
+    clear_nudges(app, "COMPACTION")
+
+    contents = [m["content"] for m in app.message_history.messages]
+    assert contents == ["real question"]
+
+
+def test_stacked_appended_reminders_still_matched():
+    """Memory/over/reminder blocks can stack after the marker."""
+    content = (
+        "compact now\n\n[NUDGE:COMPACTION]" + STYLE_BLOCK
+        + "\n\n<system-reminder>\nupdate memory\n</system-reminder>"
+    )
+    assert is_standalone_nudge({"role": "user", "content": content}, "COMPACTION")
+
+
+def test_quoted_marker_is_not_a_nudge():
+    """A user message that merely QUOTES the marker is real user text."""
+    quoted = "cache compact shows this:\n\n[NUDGE:COMPACTION]\n\nand I got confused" + STYLE_BLOCK
+    assert not is_standalone_nudge({"role": "user", "content": quoted}, "COMPACTION")
+    assert not is_nudge_body(quoted)
+
+
+def test_strip_trailing_reminders_keeps_inner_blocks():
+    text = "Q\n\n<system-reminder>\ninner\n</system-reminder>\n\nmore" + STYLE_BLOCK
+    assert strip_trailing_reminders(text).endswith("more")
+    assert "<system-reminder>\ninner" in strip_trailing_reminders(text)
+
+
+def test_ends_with_marker_ignores_appended_reminder():
+    assert ends_with_marker("body\n\n[NUDGE:COMPACTION]" + STYLE_BLOCK, "[NUDGE:COMPACTION]")
+    assert not ends_with_marker("body\n\n[NUDGE:COMPACTION]\nmore", "[NUDGE:COMPACTION]")
+
+
+def test_is_nudge_body_detects_any_tag():
+    assert is_nudge_body(wrap("COMPACTION", "do it"))
+    assert is_nudge_body("do it\n\n[NUDGE:COMPACTION]")
+    assert is_nudge_body("do it\n\n[NUDGE:REMINDER]" + STYLE_BLOCK)
+    assert not is_nudge_body("hello, real user text")
+    assert not is_nudge_body("")

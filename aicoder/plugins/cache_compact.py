@@ -44,7 +44,7 @@ import os
 import re
 
 from aicoder.core.config import Config
-from aicoder.core.nudges import add_nudge, clear_nudges
+from aicoder.core.nudges import add_nudge, clear_nudges, ends_with_marker
 from aicoder.utils.bool_utils import env_bool
 from aicoder.utils.log import LogUtils
 
@@ -222,7 +222,7 @@ def _is_compaction_request(msg) -> bool:
         return False
     if content.strip().startswith("<system-reminder>"):
         return True
-    return content.rstrip().endswith("[NUDGE:COMPACTION]")
+    return ends_with_marker(content, NUDGE_MARKER)
 
 
 def _find_compact_tag(text: str) -> int:
@@ -309,6 +309,11 @@ def _finish_compaction(app, state):
     An auto-fired compaction (see before_user_prompt hook) gets NO continuation
     prompt: the session goes back to waiting for the user instead of burning a
     turn on "resume your task" right after a summary."""
+    # A fulfilled demand is stale: any [NUDGE:COMPACTION] still sitting in
+    # history would be re-read by the AI as a live order to compact again.
+    # after_compaction only fires for the core compaction paths — our own
+    # rebuilds go through set_messages, so clear here too.
+    clear_nudges(app, "COMPACTION")
     if not state.get("auto_active", False):
         app.set_next_prompt(
             "<system-reminder>\n"
